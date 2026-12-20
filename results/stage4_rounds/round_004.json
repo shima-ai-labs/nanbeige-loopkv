@@ -1,0 +1,104 @@
+{
+  "round": 4,
+  "tokens_this_round": 819200,
+  "offsets_after": {
+    "ultrachat": 310,
+    "openthoughts": 302,
+    "opencode": 256,
+    "fineweb": 443
+  },
+  "tierC_4KV": {
+    "tier": "tierC_4KV",
+    "lr_peak": 9.368987519999999e-05,
+    "train_kl_start": 0.563,
+    "train_kl_end": 0.5242,
+    "train_kl_mean_last10": 0.7039,
+    "elapsed_s": 2052.9,
+    "eval": {
+      "coherent_16k": {
+        "nll": 1.8184257745742798,
+        "ppl": 6.162150196882062,
+        "kv_mib": 412.0,
+        "prefill_s": 11.747922353999456,
+        "kl": 2.0617859959602356,
+        "top1_agree": 0.548828125
+      },
+      "niah_8k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_16k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_32k": {
+        "hits": 4,
+        "total": 4,
+        "pfx3": 4
+      },
+      "niah_total_exact": 14,
+      "niah_total_pfx3": 14,
+      "multi_needle_16k": {
+        "hits": 1,
+        "total": 3,
+        "matched": [
+          "615832"
+        ]
+      },
+      "qualitative": {
+        "python_flatten": "Here is a one-liner that flattens a nested list of lists:\n\n```python\ndef flatten_nested_list(nested_list):\n    flattened = []\n    for sublist in nested_list:\n        flattened.extend(sublist)\n    return flattened\n\n# Exam",
+        "json_schema": "```json\n{\n  \"name\": \"Dr. Maya Lin\",\n  \"age\": 34,\n  \"city\": \"Seattle\"\n}\n```",
+        "math_think": "We need answer user's question: \"What is 17 * 24 + 13? Give the final integer.\" Need compute 17*24 + 13. Let's compute: 17*24 = 396. 13*? Wait 13*? Actually 13*? Let's compute 13*? Wait 13*? Let's compute 13*? Actually 13*? Let's compute 13*? Wait 13*? Let's c"
+      }
+    }
+  },
+  "tierC_8KV": {
+    "tier": "tierC_8KV",
+    "lr_peak": 3.903744799999999e-05,
+    "train_kl_start": 0.0987,
+    "train_kl_end": 0.1483,
+    "train_kl_mean_last10": 0.1811,
+    "elapsed_s": 2076.2,
+    "eval": {
+      "coherent_16k": {
+        "nll": 2.3969022035598755,
+        "ppl": 10.98908166060734,
+        "kv_mib": 824.0,
+        "prefill_s": 11.87335184699623,
+        "kl": 1.20287424325943,
+        "top1_agree": 0.69921875
+      },
+      "niah_8k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_16k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_32k": {
+        "hits": 4,
+        "total": 4,
+        "pfx3": 4
+      },
+      "niah_total_exact": 14,
+      "niah_total_pfx3": 14,
+      "multi_needle_16k": {
+        "hits": 1,
+        "total": 3,
+        "matched": [
+          "482917"
+        ]
+      },
+      "qualitative": {
+        "python_flatten": "**Python One-liner:**\n```python\nflattened = [item for sublist in nested_list for item in sublist]\n```\n*(Note: Assumes all sublists are non-empty and contain elements; for empty sublists, use `[item for sublist in nested_",
+        "json_schema": "```json\n{\n  \"name\": \"Dr. Maya Lin\",\n  \"age\": 34,\n  \"city\": \"Seattle\"\n}\n```",
+        "math_think": "We need answer simple arithmetic. Need compute 17*24 +13. 17*24=408. +13=421. Final integer. Need perhaps concise. Ensure no extra.\n</think>\n\n421"
+      }
+    }
+  }
+}
