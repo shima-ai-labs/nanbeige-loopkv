@@ -39,23 +39,25 @@ Measured on one RTX 5060 Ti 16 GB. Eval uses the tail 1K tokens of the first 16,
 
 Because teacher (7.77 GiB) and student (~7.6 GiB) do not both fit in 16 GB VRAM during training, local runs cache top-32 teacher logprobs (+ tail probability mass) offline at `seq_len=4096`, then train with BF16 LoRA, MLP-checkpointed loop sources, chunked `lm_head` backward, and `AdamW8bit`. Stage 3 adds UltraChat 200K, OpenThoughts-114k, varied multi-needle retrieval, and assistant/answer token weighting (`4x` on assistant turns, `8x` on retrieval answers).
 
-| Run | KV @ 512K (`q4_0`) | Steps / Data | Train KL | 16K PPL | NIAH 8K | NIAH 16K | NIAH 32K | Chat OK? |
-|---|---:|---|---:|---:|---:|---:|---:|---|
-| `tierC_10G_loopshare_8KV_chat` (S2) | 5.68 GiB (4.4x cut) | 30 / 491K tok | 3.05 -> 0.30 | 20.76 | 4/5 | 2/5* | 2/4* | Yes |
-| **`tierC_8KV_v2` (S3)** | **5.68 GiB (4.4x cut)** | +50 / +819K tok (chat+ret) | 0.25 -> 0.13 | 19.08 | **5/5** | **4/5** | **3/4** | Yes |
-| `tierA_11G_W2048_8KV` (S2) | 6.26 GiB (4.0x cut) | 80 / 1.3M tok | 0.21 -> 0.08-0.12 | 22.50 | 1/5 | 0/5 | 0/4 | Yes |
-| `tierA_11G_W2048_8KV_chat` (S2) | 6.26 GiB (4.0x cut) | 30 / 491K tok | 0.15 -> 0.09-0.14 | 25.74 | 1/5 | 0/5 | 0/4 | Yes |
-| `tierD_11G_4KV` (S2, 8->4 KV) | 3.13 GiB (7.9x cut) | 80 / 1.3M tok | 6.71 -> 0.34-0.78 | 25.93 | 0/5 | 0/5 | 0/4 | `<think>` loop |
-| `tierC_10G_loopshare_4KV_chat` (S2) | 2.84 GiB (8.7x cut) | 60 / 983K tok | 9.71 -> 0.55-0.91 | 37.13 | 0/5 | 0/5 | 0/4 | `<think>` loop |
-| `tierD_11G_2KV` (S2, 8->2 KV) | 1.57 GiB (15.8x cut) | 80 / 1.3M tok | 11.8 -> 4.78-5.10 | 1,410 | 0/5 | 0/5 | 0/4 | No |
+| Run | KV @ 512K (`q4_0`) | Steps / Data | Train KL | 16K PPL (WikiText) | Coherent 16K KL / top-1 | NIAH 8K | NIAH 16K | NIAH 32K | Multi-Needle 16K | Chat OK? |
+|---|---:|---|---:|---:|---|---:|---:|---:|---:|---|
+| Stock (44G, 8KV) | 24.75 GiB | none | - | 33.46 | 0.000 / 100.0% | 5/5 | 5/5 | 4/4 | 3/3 | Yes |
+| `tierC_10G_loopshare_8KV_chat` (S2) | 5.68 GiB (4.4x) | 30 / 491K tok | 3.05 -> 0.30 | 20.76 | 1.575 / 67.8% (W=4K: 1.293 / 71.6%) | 4/5 | 2/5* | 2/4* | - | Yes |
+| **`tierC_8KV_v2` (S3)** | **5.68 GiB (4.4x)** | +50 / +819K tok | 0.25 -> 0.13 | 19.08 | **1.411 / 68.3%** (W=4K: **1.190 / 72.3%**) | **5/5** | **4/5** | **3/4** | 1/3 (**3/3** W=4K) | Yes |
+| `tierA_11G_W2048_8KV` (S2) | 6.26 GiB (4.0x) | 80 / 1.3M tok | 0.21 -> 0.08-0.12 | 22.50 | - | 1/5 | 0/5 | 0/4 | - | Yes |
+| `tierA_11G_W2048_8KV_chat` (S2) | 6.26 GiB (4.0x) | 30 / 491K tok | 0.15 -> 0.09-0.14 | 25.74 | - | 1/5 | 0/5 | 0/4 | - | Yes |
+| `tierD_11G_4KV` (S2, 8->4 KV) | 3.13 GiB (7.9x) | 80 / 1.3M tok | 6.71 -> 0.34-0.78 | 25.93 | - | 0/5 | 0/5 | 0/4 | - | `<think>` loop |
+| `tierC_10G_loopshare_4KV_chat` (S2) | 2.84 GiB (8.7x) | 60 / 983K tok | 9.71 -> 0.55-0.91 | 37.13 | 2.396 / 47.5% (W=4K: 2.347 / 47.5%) | 0/5 | 0/5 | 0/4 | - | `<think>` loop |
+| **`tierC_4KV_v2` (S3, 8->4 KV)** | **2.84 GiB (8.7x)** | +100 / +1.64M tok | 1.26 -> 0.67-0.91 | 28.34 | **2.153 / 52.8%** (W=4K: **2.100 / 52.3%**) | **4/5** (**5/5** W=4K) | **5/5** | **3/4** (1/4 W=4K) | 1/3 | Partial (loop fixed) |
+| `tierD_11G_2KV` (S2, 8->2 KV) | 1.57 GiB (15.8x) | 80 / 1.3M tok | 11.8 -> 4.78-5.10 | 1,410 | - | 0/5 | 0/5 | 0/4 | - | No |
 
-*\*In Stage 2 `tierC_10G_loopshare_8KV_chat`, 13/14 needles matched at least the first 3-4 digits (all 5 misses at 16K/32K got the right passkey prefix). Stage 3 `tierC_8KV_v2` moved exact 6/6 retrieval from 8/14 to 12/14.*
+*\*In Stage 2 `tierC_10G_loopshare_8KV_chat`, 13/14 needles matched the first 3-4 digits. In Stage 3, both `tierC_8KV_v2` (W=2048/4096) and `tierC_4KV_v2` (W=2048) matched the first 3 digits on **14/14** needles across 8K-32K.*
 
 ## Exported checkpoints
 
-- `checkpoints/tierC_8KV_v2/` (`7.77 GiB` `model.safetensors`, `5.68 GiB` KV @ 512K `q4_0`). Fits 12 GB laptops at 512K (or 8 GB at ~400K).
-- `checkpoints/tierC_10G_loopshare_8KV_chat/` (`7.77 GiB`, Stage 2 checkpoint, verified clean reload and coding output).
-- `checkpoints/tierC_10G_loopshare_4KV_chat/` (`7.64 GiB`, `num_key_value_heads=4`, `2.84 GiB` KV @ 512K `q4_0`, 701 MiB BF16 measured at 32K). Reloads cleanly, but still needs more chat/reasoning distillation to fix `<think></think>` collapse. `tierC_4KV_v2` is currently running on Stage 3 data.
+- `checkpoints/tierC_8KV_v2/` (`7.77 GiB` `model.safetensors`, `5.68 GiB` KV @ 512K `q4_0`, `1,402 MiB` BF16 measured at 32K vs stock `5,359 MiB`). Fits 12 GB laptops at 512K (or 8 GB at ~400K). Passes coding, JSON schema, math thinking (`421`), and 3/3 Multi-Needle 16K at `W=4096`.
+- `checkpoints/tierC_4KV_v2/` (`7.64 GiB`, `num_key_value_heads=4`, `2.84 GiB` KV @ 512K `q4_0`, `701 MiB` BF16 measured at 32K). Fits 8 GB laptops at 512K. Stage 3 cured the `<think></think>` loop and lifted NIAH from `0/14` to `12/14` (`W=2048`, 14/14 prefix-3), though chat/JSON formatting still drifts and KL vs stock is `2.10-2.15`. Needs the longer B200/H100 online-KL run (`scripts/distill_h100.py --tier 4kv`) before shipping.
+- Earlier Stage 2 checkpoints kept in `checkpoints/`: `tierC_10G_loopshare_8KV_chat/` (`7.77 GiB`) and `tierC_10G_loopshare_4KV_chat/` (`7.64 GiB`).
 
 ## Repo layout
 
