@@ -1,13 +1,13 @@
 {
-  "next_round": 3,
+  "next_round": 4,
   "offsets": {
-    "ultrachat": 210,
-    "openthoughts": 202,
-    "opencode": 154,
-    "fineweb": 261
+    "ultrachat": 260,
+    "openthoughts": 252,
+    "opencode": 204,
+    "fineweb": 341
   },
-  "tokens_trained_4kv": 5079040,
-  "tokens_trained_8kv": 3768320,
+  "tokens_trained_4kv": 5898240,
+  "tokens_trained_8kv": 4587520,
   "best_kl_4kv": 2.0724,
-  "best_kl_8kv": 1.2261
+  "best_kl_8kv": 1.1995
 }
