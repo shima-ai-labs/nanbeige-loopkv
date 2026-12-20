@@ -7,16 +7,16 @@ Designed for 80 GB GPUs (1x to 8x H100/H200/A100 via `torchrun`):
 - Full-parameter fused AdamW training (optional --lora-r for lighter runs).
 - True long-context training (default --seq-len 8192, works up to 16K–32K on 80 GB).
 - Token-weighted loss (assistant=4.0x, retrieval answer=8.0x, pos>=W=1.0x, pos<W=0.5x).
-- Supports all three laptop GPU tiers via --tier:
-    8kv -> 5.68 GiB @ 512K q4_0 (12 GB laptop @ 512K, 8 GB @ ~400K)
-    4kv -> 2.84 GiB @ 512K q4_0 (8 GB laptop @ 512K)
-    2kv -> 1.42 GiB @ 512K q4_0 (4 GB laptop @ 512K w/ IQ3 — smaller than Glimmer 1.5!)
+- Supports the configs via --config:
+    10G_loopshare_8KV -> 5.68 GiB @ 512K q4_0 (12 GB laptop @ 512K, 8 GB @ ~400K)
+    10G_loopshare_4KV -> 2.84 GiB @ 512K q4_0 (8 GB laptop @ 512K)
+    10G_loopshare_2KV -> 1.42 GiB @ 512K q4_0 (4 GB laptop @ 512K w/ IQ3)
 
 Example (1x H100, 50M tok for 8KV):
-  python3 scripts/distill_h100.py --tier 8kv --target-tokens 50000000 --seq-len 8192
+  python3 scripts/distill_h100.py --config 10G_loopshare_8KV --target-tokens 50000000 --seq-len 8192
 
 Example (8x H100, 500M tok for 2KV):
-  torchrun --nproc_per_node=8 scripts/distill_h100.py --tier 2kv --target-tokens 500000000 --seq-len 8192
+  torchrun --nproc_per_node=8 scripts/distill_h100.py --config 10G_loopshare_2KV --target-tokens 500000000 --seq-len 8192
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from hybrid_kv import HybridKVConfig, compress_gqa_heads, patch_nanbeige_hybrid_kv
-from distill_stage3 import (
+from distill_chat import (
     EXCLUDED_PY,
     _make_long_retrieval_item,
     _render_chat_with_weights,
@@ -61,15 +61,15 @@ BEST_LOOPSHARE_PAIRS = [
 ]
 
 
-def make_tier_kv_config(tier: str, window_size: int = 2048, sink_tokens: int = 16) -> Tuple[HybridKVConfig, int]:
+def make_kv_config_for(config: str, window_size: int = 2048, sink_tokens: int = 16) -> Tuple[HybridKVConfig, int]:
     shared: List[Optional[int]] = [None] * 44
     for dst, src in BEST_LOOPSHARE_PAIRS:
         shared[dst] = src
     kv_cfg = HybridKVConfig.from_global_slots(
         TOP11_COMB, window_size=window_size, sink_tokens=sink_tokens, shared_kv_from=shared
     )
-    gqa_map = {"8kv": 8, "4kv": 4, "2kv": 2}
-    return kv_cfg, gqa_map[tier]
+    gqa_map = {"10G_loopshare_8KV": 8, "10G_loopshare_4KV": 4, "10G_loopshare_2KV": 2}
+    return kv_cfg, gqa_map[config]
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +262,7 @@ def save_student_checkpoint(model, tokenizer, kv_cfg: HybridKVConfig, out_dir: P
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tier", required=True, choices=["8kv", "4kv", "2kv"])
+    ap.add_argument("--config", required=True, choices=["10G_loopshare_8KV", "10G_loopshare_4KV", "10G_loopshare_2KV"])
     ap.add_argument("--name", default="")
     ap.add_argument("--init-checkpoint", default="")
     ap.add_argument("--target-tokens", type=int, default=50_000_000)
@@ -290,12 +290,12 @@ def main() -> None:
     torch.cuda.set_device(local_rank)
     device = torch.device(f"cuda:{local_rank}")
 
-    run_name = args.name or f"h100_tierC_{args.tier}_{args.target_tokens // 1_000_000}M"
-    kv_cfg, target_kv = make_tier_kv_config(args.tier, args.window_size, args.sink_tokens)
+    run_name = args.name or f"h100_{args.config}_{args.target_tokens // 1_000_000}M"
+    kv_cfg, target_kv = make_kv_config_for(args.config, args.window_size, args.sink_tokens)
     stats = kv_cfg.summary_stats(num_kv_heads=target_kv, head_dim=128)
     if rank == 0:
         print(f"=== H100 Online Full-Vocab KL Distillation: {run_name} ===")
-        print(f"  tier={args.tier} (KV={target_kv}), world_size={world_size}, seq_len={args.seq_len}, target_tokens={args.target_tokens:,}")
+        print(f"  config={args.config} (KV={target_kv}), world_size={world_size}, seq_len={args.seq_len}, target_tokens={args.target_tokens:,}")
         print(f"  KV @ 512K q4_0={stats['q4_0_gib_512k']:.2f} GiB | q8_0={stats['q8_0_gib_512k']:.2f} GiB")
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False, trust_remote_code=True)

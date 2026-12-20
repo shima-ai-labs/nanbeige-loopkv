@@ -11,11 +11,11 @@ cd "$ROOT"
 
 for ((i=0; i<MAX_ROUNDS; i++)); do
   echo "========================================================"
-  echo "  Stage 4 loop iteration $((i+1)) / $MAX_ROUNDS  ($(date -u))"
+  echo "  Continuous distillation loop iteration $((i+1)) / $MAX_ROUNDS  ($(date -u))"
   echo "========================================================"
 
-  $PY "$ROOT/scripts/distill_stage4.py" --n-seqs 200 --seq-len 4096 --topk 32 --grad-accum 4 \
-    2>&1 | tee -a "$ROOT/results/stage4_run.log"
+  $PY "$ROOT/scripts/distill_continuous.py" --n-seqs 200 --seq-len 4096 --topk 32 --grad-accum 4 \
+    2>&1 | tee -a "$ROOT/results/run.log"
   rc=${PIPESTATUS[0]}
   if [ "$rc" -ne 0 ]; then
     echo "[WARN] Round failed with rc=$rc; sleeping 60s before retry..."
@@ -24,12 +24,12 @@ for ((i=0; i<MAX_ROUNDS; i++)); do
   fi
 
   # Commit and push metrics/progress after every completed iteration!
-  git add results/stage4_state.json results/STAGE4_PROGRESS.md results/stage4_rounds/ 2>/dev/null || true
+  git add results/state.json results/PROGRESS.md results/rounds/ 2>/dev/null || true
   if ! git diff --cached --quiet; then
-    RNUM=$(python3 -c 'import json; print(json.load(open("results/stage4_state.json"))["next_round"] - 1)')
-    git commit -m "Stage 4 round ${RNUM}: local continuous distillation metrics"
+    RNUM=$(python3 -c 'import json; print(json.load(open("results/state.json"))["next_round"] - 1)')
+    git commit -m "Distillation round ${RNUM}: local continuous distillation metrics"
     git push origin main || echo "[WARN] git push failed; will retry next round"
   fi
 done
 
-echo "=== Stage 4 loop finished ($MAX_ROUNDS iterations) ==="
+echo "=== Continuous distillation loop finished ($MAX_ROUNDS iterations) ==="

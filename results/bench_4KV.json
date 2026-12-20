@@ -1,0 +1,55 @@
+{
+  "model": "10G_loopshare_4KV",
+  "ckpt": "checkpoints/10G_loopshare_4KV_best",
+  "kv_stats": {
+    "global_slots": 10,
+    "local_slots": 23,
+    "shared_slots": 11,
+    "kv_head_layers_global": 40,
+    "q4_0_gib_128k": 0.7283935546875,
+    "q8_0_gib_128k": 1.3758544921875,
+    "bf16_gib_128k": 2.58984375,
+    "q4_0_gib_256k": 1.4315185546875,
+    "q8_0_gib_256k": 2.7039794921875,
+    "bf16_gib_256k": 5.08984375,
+    "q4_0_gib_512k": 2.8377685546875,
+    "q8_0_gib_512k": 5.3602294921875,
+    "bf16_gib_512k": 10.08984375
+  },
+  "num_key_value_heads": 4,
+  "schema_validity": {
+    "json_exact": 22,
+    "json_total": 50,
+    "xml_exact": 0,
+    "xml_total": 50
+  },
+  "ruler": {
+    "32k": {
+      "overall": 0.2778,
+      "by_task": {
+        "multi_needle": 0.1667,
+        "var_tracking": 0.6667,
+        "frequent_key": 0.0
+      },
+      "elapsed_s": 132.7
+    },
+    "64k": {
+      "overall": 0.3611,
+      "by_task": {
+        "multi_needle": 0.0833,
+        "var_tracking": 1.0,
+        "frequent_key": 0.0
+      },
+      "elapsed_s": 322.7
+    },
+    "128k": {
+      "overall": 0.25,
+      "by_task": {
+        "multi_needle": 0.0833,
+        "var_tracking": 0.6667,
+        "frequent_key": 0.0
+      },
+      "elapsed_s": 962.7
+    }
+  }
+}

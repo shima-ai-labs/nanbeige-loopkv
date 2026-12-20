@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 2: Offline Self-Distillation for Nanbeige4.3-3B Hybrid Sliding KV (+ optional GQA 8->4 / 8->2).
+"""Offline Self-Distillation for Nanbeige4.3-3B Hybrid Sliding KV (+ optional GQA 8->4 / 8->2).
 
 Fits comfortably on a single RTX 5060 Ti 16 GB GPU by:
 1. Caching unmodified full-KV teacher top-K logprobs (+ residual tail mass) offline to disk
@@ -249,7 +249,7 @@ def _make_synthetic_retrieval_seq(tokenizer, seq_len: int, rng: random.Random) -
 
 
 def build_train_sequences(tokenizer, n_seqs: int, seq_len: int, seed: int = 1234) -> torch.Tensor:
-    cache_path = RESULTS_DIR / f"train_seqs_n{n_seqs}_L{seq_len}_s{seed}.pt"
+    cache_path = RESULTS_DIR / f"offline_seqs_n{n_seqs}_L{seq_len}_s{seed}.pt"
     if cache_path.exists():
         t = torch.load(cache_path, weights_only=True)
         if tuple(t.shape) == (n_seqs, seq_len):
@@ -593,11 +593,11 @@ def chunked_kl_ce_backward(
 
 
 # ---------------------------------------------------------------------------
-# Held-out Evaluation (reuses profile_stage1 helpers!)
+# Held-out Evaluation (reuses profile_kv helpers!)
 # ---------------------------------------------------------------------------
 
 def run_heldout_eval(model, tokenizer, kv_cfg: HybridKVConfig, tag: str) -> dict:
-    from profile_stage1 import build_eval_tokens, eval_nll_and_kl, eval_niah
+    from profile_kv import build_eval_tokens, eval_nll_and_kl, eval_niah
     model.eval()
     model.set_hybrid_kv_config(kv_cfg)
     tokens_16k = build_eval_tokens(tokenizer, 16384)
@@ -650,7 +650,7 @@ def main() -> None:
     kv_cfg = HybridKVConfig.from_global_slots(
         gslots, window_size=args.window_size, sink_tokens=args.sink_tokens, shared_kv_from=shared_kv
     )
-    print(f"=== Stage 2 Self-Distillation: {args.name} ===")
+    print(f"=== Offline Self-Distillation: {args.name} ===")
     print(f"  global_slots={gslots} ({len(gslots)}/44), shared={args.shared_kv or 'none'}, W={args.window_size}, S={args.sink_tokens}, GQA={args.gqa_kv} ({args.gqa_method})")
     stats = kv_cfg.summary_stats(num_kv_heads=args.gqa_kv, head_dim=128)
     print(f"  KV @ 512K: q4_0={stats['q4_0_gib_512k']:.2f} GiB | q8_0={stats['q8_0_gib_512k']:.2f} GiB | bf16={stats['bf16_gib_512k']:.2f} GiB")
@@ -658,7 +658,7 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False, trust_remote_code=True)
     train_seqs = build_train_sequences(tokenizer, args.n_train_seqs, args.seq_len)
 
-    tcache_path = RESULTS_DIR / f"teacher_cache_n{args.n_train_seqs}_L{args.seq_len}_k{args.topk}.pt"
+    tcache_path = RESULTS_DIR / f"offline_teacher_n{args.n_train_seqs}_L{args.seq_len}_k{args.topk}.pt"
     build_teacher_cache(train_seqs, tcache_path, topk=args.topk)
     tcache = torch.load(tcache_path, weights_only=True)
     t_idx_all, t_logp_all, t_rest_all = tcache["idx"], tcache["logp"], tcache["rest_logp"]
@@ -786,13 +786,13 @@ def main() -> None:
     after_eval = run_heldout_eval(model, tokenizer, kv_cfg, tag=f"{args.name} AFTER")
 
     if args.eval_32k:
-        from profile_stage1 import eval_niah
+        from profile_kv import eval_niah
         n32 = eval_niah(model, tokenizer, 32768, [0.10, 0.30, 0.50, 0.70])
         print(f"  [EVAL {args.name} 32K NIAH] {n32['hits']}/{n32['total']} ({n32['acc']*100:.0f}%) KV={n32['kv_mib']:.1f} MiB")
         after_eval["niah_32k"] = n32
 
     # Save JSON summary
-    out_json = RESULTS_DIR / f"stage2_{args.name}.json"
+    out_json = RESULTS_DIR / f"{args.name}.json"
     summary = {
         "args": vars(args),
         "global_slots": gslots,
@@ -805,7 +805,7 @@ def main() -> None:
         "elapsed_s": round(time.perf_counter() - t_start, 1),
     }
     out_json.write_text(json.dumps(summary, indent=2))
-    print(f"Saved Stage 2 report: {out_json}")
+    print(f"Saved report: {out_json}")
 
     # Optional: export clean merged HF checkpoint with sliding-window metadata in config.json
     if args.save_checkpoint:

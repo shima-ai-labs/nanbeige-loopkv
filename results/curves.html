@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { font-family: var(--font-sans, system-ui, sans-serif); }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; color: var(--foreground, #e6e6e6); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px 24px; }
+  .panel { padding: 14px 16px; border: 1px solid var(--border, #333); border-radius: var(--radius, 10px); background: var(--card, transparent); }
+  .ptitle { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+  .ptitle h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .ptitle span { font-size: 11px; color: var(--muted-foreground, #9aa0a6); }
+  .legend { display: flex; gap: 14px; margin: 2px 0 4px; font-size: 11px; color: var(--muted-foreground, #9aa0a6); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  svg { display: block; width: 100%; height: 210px; overflow: visible; }
+  .axis-text { font-size: 12px; fill: var(--muted-foreground, #9aa0a6); font-family: var(--font-mono, ui-monospace, monospace); }
+  .grid-line { stroke: var(--border, #333); stroke-width: 1; opacity: 0.6; }
+  .x-label { font-size: 12px; fill: var(--muted-foreground, #9aa0a6); font-family: var(--font-mono, ui-monospace, monospace); }
+  .note { margin-top: 16px; font-size: 12px; color: var(--muted-foreground, #9aa0a6); line-height: 1.5; }
+  .note code { font-family: var(--font-mono, ui-monospace, monospace); }
+</style>
+</head>
+<body>
+  <div class="grid" id="charts"></div>
+  <div class="note">
+    Local distillation, rounds 0–5 (RTX 5060 Ti). 4KV best cohKL <strong>2.0481</strong> (r5), 8KV best <strong>1.1916</strong> (r5).
+    Round 5 4KV metrics are from the run log because the round was interrupted before its JSON write; training stopped after Round 5.
+  </div>
+<script>
+const rounds = [0, 1, 2, 3, 4, 5];
+const series = {
+  kl4:  { name: "10G_loopshare_4KV", color: "var(--chart-1, #4f9cf9)", data: [2.0990, 2.1016, 2.0724, 2.0729, 2.0618, 2.0481] },
+  kl8:  { name: "10G_loopshare_8KV", color: "var(--chart-2, #f59e0b)", data: [1.2594, 1.2422, 1.2261, 1.1995, 1.2029, 1.1916] },
+  top4: { name: "10G_loopshare_4KV", color: "var(--chart-1, #4f9cf9)", data: [52.0, 53.7, 53.8, 53.8, 54.9, 53.2] },
+  top8: { name: "10G_loopshare_8KV", color: "var(--chart-2, #f59e0b)", data: [69.3, 69.6, 69.8, 69.8, 69.9, 70.1] },
+  pfx4: { name: "10G_loopshare_4KV", color: "var(--chart-1, #4f9cf9)", data: [14, 14, 14, 12, 14, 12] },
+  pfx8: { name: "10G_loopshare_8KV", color: "var(--chart-2, #f59e0b)", data: [14, 14, 14, 14, 14, 14] },
+  tr4:  { name: "10G_loopshare_4KV", color: "var(--chart-1, #4f9cf9)", data: [0.657, 0.650, 0.723, 0.807, 0.704, null] },
+  tr8:  { name: "10G_loopshare_8KV", color: "var(--chart-2, #f59e0b)", data: [0.145, 0.157, 0.178, 0.247, 0.181, 0.161] }
+};
+
+function chart(title, sub, sers, opts) {
+  const W = 640, H = 210, L = 46, R = 14, T = 10, B = 26;
+  const iw = W - L - R, ih = H - T - B;
+  const vals = sers.flatMap(s => s.data).filter(v => v != null);
+  let yMin = opts.yMin ?? Math.min(...vals);
+  let yMax = opts.yMax ?? Math.max(...vals);
+  if (opts.pad !== false) {
+    const pad = (yMax - yMin) * 0.12 || 1;
+    yMin = opts.yMin ?? (yMin - pad);
+    yMax = opts.yMax ?? (yMax + pad);
+  }
+  if (opts.clampMin != null) yMin = Math.max(yMin, opts.clampMin);
+  const x = i => L + (i / (rounds.length - 1)) * iw;
+  const y = v => T + (1 - (v - yMin) / (yMax - yMin)) * ih;
+  const fmt = opts.fmt || (v => v.toFixed(2));
+  const ticks = opts.ticks || 4;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${title}">`;
+  for (let k = 0; k <= ticks; k++) {
+    const v = yMin + (k / ticks) * (yMax - yMin);
+    const yy = y(v);
+    svg += `<line class="grid-line" x1="${L}" y1="${yy}" x2="${W - R}" y2="${yy}"/>`;
+    svg += `<text class="axis-text" x="${L - 8}" y="${yy + 4}" text-anchor="end">${fmt(v)}</text>`;
+  }
+  rounds.forEach((r, i) => {
+    svg += `<text class="x-label" x="${x(i)}" y="${H - 7}" text-anchor="middle">${r}</text>`;
+  });
+  sers.forEach(s => {
+    let d = "";
+    s.data.forEach((v, i) => {
+      if (v == null) return;
+      d += (d === "" ? "M" : "L") + x(i).toFixed(1) + "," + y(v).toFixed(1) + " ";
+    });
+    if (d) svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    s.data.forEach((v, i) => {
+      if (v == null) return;
+      svg += `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.6" fill="${s.color}"><title>${s.name} r${rounds[i]}: ${fmt(v)}</title></circle>`;
+    });
+  });
+  svg += `</svg>`;
+  const legend = sers.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("");
+  return `<div class="panel"><div class="ptitle"><h3>${title}</h3><span>${sub}</span></div><div class="legend">${legend}</div>${svg}</div>`;
+}
+
+const html = [
+  chart("Coherent 16K KL vs stock teacher", "lower is better", [series.kl4, series.kl8], { fmt: v => v.toFixed(2) }),
+  chart("Top-1 agreement (%)", "higher is better", [series.top4, series.top8], { fmt: v => v.toFixed(1), pad: true }),
+  chart("NIAH prefix-3 hits (out of 14)", "8K/16K/32K total", [series.pfx4, series.pfx8], { fmt: v => v.toFixed(1), pad: false, yMin: 10, yMax: 15, ticks: 5 }),
+  chart("Train KL (mean of last 10 steps)", "batch KL; r5 4KV not recorded", [series.tr4, series.tr8], { fmt: v => v.toFixed(2), clampMin: 0 })
+].join("");
+document.getElementById("charts").innerHTML = html;
+</script>
+</body>
+</html>

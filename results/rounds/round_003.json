@@ -7,8 +7,8 @@
     "opencode": 204,
     "fineweb": 341
   },
-  "tierC_4KV": {
-    "tier": "tierC_4KV",
+  "10G_loopshare_4KV": {
+    "config": "10G_loopshare_4KV",
     "lr_peak": 9.967007999999999e-05,
     "train_kl_start": 0.3668,
     "train_kl_end": 0.9628,
@@ -54,8 +54,8 @@
       }
     }
   },
-  "tierC_8KV": {
-    "tier": "tierC_8KV",
+  "10G_loopshare_8KV": {
+    "config": "10G_loopshare_8KV",
     "lr_peak": 4.1529199999999995e-05,
     "train_kl_start": 0.1093,
     "train_kl_end": 0.2682,

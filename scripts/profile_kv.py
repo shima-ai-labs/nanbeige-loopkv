@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 1 profiling & ablation harness for Nanbeige4.3-3B hybrid sliding KV.
+"""Profiling & ablation harness for Nanbeige4.3-3B hybrid sliding KV.
 
 Phases:
   0. Parity check: verify patched `all_global` (both use_cache=False and chunked
@@ -14,19 +14,19 @@ Phases:
        - Leave-one-out single-slot sliding(W=2048) KL divergence vs full-KV teacher
   3. 22-layer loop-KV sharing sensitivity profiling:
        - Single-layer loop-1 reusing loop-0's K/V: KL divergence & delta NLL
-  4. Zero-training head-to-head benchmark across Tiers A–E:
+  4. Zero-training config benchmarks:
        - Stock (44G, 8KV)
-       - StreamingLLM lower bound (0G, 44L W=2048, S=16)
-       - Tier A-fixed: [L,L,L,G]x11 (W=2048 S=0/16, and W=4096 S=0)
-       - Tier A-profiled: Top-11 global slots (W=2048 S=0/16, and W=4096 S=16)
-       - Tier B-fixed: ~7:1 (6G, 38L W=2048)
-       - Tier B-profiled: Top-6 global slots (W=2048 S=0/16)
-       - Tier C: Top-11G + loop-KV sharing on lowest-KL loop-1 layers
-       - Pure GQA baselines: 44G with 8->4 and 8->2 (mean vs exact cluster_act)
-       - Tier D: Top-11G/33L + GQA 8->4 and 8->2 (cluster_act)
-       - Tier E: Top-6G/38L + GQA 8->4 and 8->2 (cluster_act)
+       - All-sliding baseline (0G, 44L W=2048, S=16)
+       - Fixed 3:1 configs (11G, 33L; W=2048/4096, S=0/16)
+       - Top-11 global configs (W=2048/4096, S=0/16)
+       - Fixed ~7:1 configs (6G, 38L)
+       - Top-6 global configs (W=2048, S=0/16)
+       - Top-11G + loop-KV sharing configs
+       - Pure GQA baselines (44G with 8->4 and 8->2; mean vs exact cluster_act)
+       - Top-11G/33L + GQA 8->4 / 8->2 (cluster_act)
+       - Top-6G/38L + GQA 8->4 / 8->2 (cluster_act)
 
-Saves incremental JSON results to `results/stage1_results.json`.
+Saves incremental JSON results to `results/profile_results.json`.
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ from hybrid_kv import (
 MODEL_ID = "Nanbeige/Nanbeige4.3-3B"
 RESULTS_DIR = ROOT / "results"
 RESULTS_DIR.mkdir(exist_ok=True)
-RESULTS_FILE = RESULTS_DIR / "stage1_results.json"
+RESULTS_FILE = RESULTS_DIR / "profile_results.json"
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +342,7 @@ def save_results(data: dict) -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    print(f"=== Nanbeige4.3-3B Stage 1 Hybrid KV Profiling ===")
+    print(f"=== Nanbeige4.3-3B Hybrid KV Profiling ===")
     torch.manual_seed(0)
     torch.cuda.empty_cache()
 
@@ -589,8 +589,8 @@ def main() -> None:
     results["loop_kv_sharing_sens"] = loop_share_sens
     save_results(results)
 
-    # --- Phase 4: Head-to-head Zero-Training Tier A–E Evaluation ---
-    print("\n--- Phase 4: Zero-training Tier A–E benchmark (16K PPL/KL + 8K/16K NIAH) ---")
+    # --- Phase 4: Zero-Training Config Benchmarks ---
+    print("\n--- Phase 4: Zero-training config benchmark (16K PPL/KL + 8K/16K NIAH) ---")
     orig_attn = backup_attention_weights(model)
 
     def run_eval(name: str, kv_cfg: HybridKVConfig, gqa_kv: int = 8, gqa_method: str = "mean", do_niah16: bool = True) -> dict:
@@ -620,28 +620,28 @@ def main() -> None:
               f"NIAH 8K={n8['hits']}/{n8['total']} 16K={n16_str}")
         return rec
 
-    tier_results = []
+    config_results = []
     # 0. Lower bound: all sliding (0 global, sink=16)
-    tier_results.append(run_eval("0G_all_SWA_W2048_S16", HybridKVConfig.from_global_slots([], 2048, sink_tokens=16)))
+    config_results.append(run_eval("0G_all_SWA_W2048_S16", HybridKVConfig.from_global_slots([], 2048, sink_tokens=16)))
 
     # A. 3:1 SWA (11G, 33L)
-    tier_results.append(run_eval("A_fixed_3to1_W2048_S0", HybridKVConfig.uniform_pattern(4, 3, 2048, 0)))
-    tier_results.append(run_eval("A_fixed_3to1_W2048_S16", HybridKVConfig.uniform_pattern(4, 3, 2048, 16)))
-    tier_results.append(run_eval("A_fixed_3to1_W4096_S16", HybridKVConfig.uniform_pattern(4, 3, 4096, 16)))
-    tier_results.append(run_eval("A_top11_KL_W2048_S0", HybridKVConfig.from_global_slots(top11_kl, 2048, 0)))
-    tier_results.append(run_eval("A_top11_KL_W2048_S16", HybridKVConfig.from_global_slots(top11_kl, 2048, 16)))
-    tier_results.append(run_eval("A_top11_comb_W2048_S16", HybridKVConfig.from_global_slots(top11_comb, 2048, 16)))
-    tier_results.append(run_eval("A_top11_comb_W4096_S16", HybridKVConfig.from_global_slots(top11_comb, 4096, 16)))
-    tier_results.append(run_eval("A_top11_attn_W2048_S16", HybridKVConfig.from_global_slots(top11_attn, 2048, 16)))
+    config_results.append(run_eval("A_fixed_3to1_W2048_S0", HybridKVConfig.uniform_pattern(4, 3, 2048, 0)))
+    config_results.append(run_eval("A_fixed_3to1_W2048_S16", HybridKVConfig.uniform_pattern(4, 3, 2048, 16)))
+    config_results.append(run_eval("A_fixed_3to1_W4096_S16", HybridKVConfig.uniform_pattern(4, 3, 4096, 16)))
+    config_results.append(run_eval("A_top11_KL_W2048_S0", HybridKVConfig.from_global_slots(top11_kl, 2048, 0)))
+    config_results.append(run_eval("A_top11_KL_W2048_S16", HybridKVConfig.from_global_slots(top11_kl, 2048, 16)))
+    config_results.append(run_eval("A_top11_comb_W2048_S16", HybridKVConfig.from_global_slots(top11_comb, 2048, 16)))
+    config_results.append(run_eval("A_top11_comb_W4096_S16", HybridKVConfig.from_global_slots(top11_comb, 4096, 16)))
+    config_results.append(run_eval("A_top11_attn_W2048_S16", HybridKVConfig.from_global_slots(top11_attn, 2048, 16)))
 
     # B. ~7:1 SWA (6G, 38L)
-    tier_results.append(run_eval("B_fixed_7to1_W2048_S16", HybridKVConfig.from_global_slots([7, 14, 21, 28, 35, 43], 2048, 16)))
-    tier_results.append(run_eval("B_top6_KL_W2048_S16", HybridKVConfig.from_global_slots(top6_kl, 2048, 16)))
-    tier_results.append(run_eval("B_top6_comb_W2048_S16", HybridKVConfig.from_global_slots(top6_comb, 2048, 16)))
+    config_results.append(run_eval("B_fixed_7to1_W2048_S16", HybridKVConfig.from_global_slots([7, 14, 21, 28, 35, 43], 2048, 16)))
+    config_results.append(run_eval("B_top6_KL_W2048_S16", HybridKVConfig.from_global_slots(top6_kl, 2048, 16)))
+    config_results.append(run_eval("B_top6_comb_W2048_S16", HybridKVConfig.from_global_slots(top6_comb, 2048, 16)))
 
     # C. Full Loop-KV sharing (all 22 loop-1 slots reuse loop-0) & Hybrid C (top11G + best loop shares)
     all_loop_shared: List[Optional[int]] = [None] * 22 + list(range(22))
-    tier_results.append(run_eval("C_all_global_loopshare22", HybridKVConfig(window_sizes=[None]*44, sink_tokens=0, shared_kv_from=all_loop_shared)))
+    config_results.append(run_eval("C_all_global_loopshare22", HybridKVConfig(window_sizes=[None]*44, sink_tokens=0, shared_kv_from=all_loop_shared)))
     # Top-11 lowest-KL loop-1 shares combined with top11 global (where a global slot in loop 1 gets shared only if low-KL)
     best_loop1_shares = sorted(loop_share_sens, key=lambda x: x["kl"])[:11]
     c_shared: List[Optional[int]] = [None] * 44
@@ -649,24 +649,24 @@ def main() -> None:
     for e in best_loop1_shares:
         l = e["layer"]
         c_shared[22 + l] = l
-    tier_results.append(run_eval("C_top11comb_S16_loopshare11", HybridKVConfig.from_global_slots(c_gslots, 2048, 16, shared_kv_from=c_shared)))
+    config_results.append(run_eval("C_top11comb_S16_loopshare11", HybridKVConfig.from_global_slots(c_gslots, 2048, 16, shared_kv_from=c_shared)))
 
     # Pure GQA baselines (44G, 8->4 and 8->2)
-    tier_results.append(run_eval("GQA_44G_4KV_mean", HybridKVConfig.all_global(), gqa_kv=4, gqa_method="mean"))
-    tier_results.append(run_eval("GQA_44G_4KV_cluster", HybridKVConfig.all_global(), gqa_kv=4, gqa_method="cluster_act"))
-    tier_results.append(run_eval("GQA_44G_2KV_mean", HybridKVConfig.all_global(), gqa_kv=2, gqa_method="mean"))
-    tier_results.append(run_eval("GQA_44G_2KV_cluster", HybridKVConfig.all_global(), gqa_kv=2, gqa_method="cluster_act"))
+    config_results.append(run_eval("GQA_44G_4KV_mean", HybridKVConfig.all_global(), gqa_kv=4, gqa_method="mean"))
+    config_results.append(run_eval("GQA_44G_4KV_cluster", HybridKVConfig.all_global(), gqa_kv=4, gqa_method="cluster_act"))
+    config_results.append(run_eval("GQA_44G_2KV_mean", HybridKVConfig.all_global(), gqa_kv=2, gqa_method="mean"))
+    config_results.append(run_eval("GQA_44G_2KV_cluster", HybridKVConfig.all_global(), gqa_kv=2, gqa_method="cluster_act"))
 
-    # D. Tier D: Top-11G/33L + GQA 8->4 and 8->2
-    tier_results.append(run_eval("D_top11comb_S16_4KV_cluster", HybridKVConfig.from_global_slots(top11_comb, 2048, 16), gqa_kv=4, gqa_method="cluster_act"))
-    tier_results.append(run_eval("D_top11comb_S16_2KV_cluster", HybridKVConfig.from_global_slots(top11_comb, 2048, 16), gqa_kv=2, gqa_method="cluster_act"))
+    # Top-11G/33L + GQA 8->4 and 8->2
+    config_results.append(run_eval("D_top11comb_S16_4KV_cluster", HybridKVConfig.from_global_slots(top11_comb, 2048, 16), gqa_kv=4, gqa_method="cluster_act"))
+    config_results.append(run_eval("D_top11comb_S16_2KV_cluster", HybridKVConfig.from_global_slots(top11_comb, 2048, 16), gqa_kv=2, gqa_method="cluster_act"))
 
-    # E. Tier E: Top-6G/38L + GQA 8->4 and 8->2
-    tier_results.append(run_eval("E_top6comb_S16_4KV_cluster", HybridKVConfig.from_global_slots(top6_comb, 2048, 16), gqa_kv=4, gqa_method="cluster_act"))
-    tier_results.append(run_eval("E_top6comb_S16_2KV_cluster", HybridKVConfig.from_global_slots(top6_comb, 2048, 16), gqa_kv=2, gqa_method="cluster_act"))
+    # Top-6G/38L + GQA 8->4 and 8->2
+    config_results.append(run_eval("E_top6comb_S16_4KV_cluster", HybridKVConfig.from_global_slots(top6_comb, 2048, 16), gqa_kv=4, gqa_method="cluster_act"))
+    config_results.append(run_eval("E_top6comb_S16_2KV_cluster", HybridKVConfig.from_global_slots(top6_comb, 2048, 16), gqa_kv=2, gqa_method="cluster_act"))
 
     restore_attention_weights(model, orig_attn)
-    results["tiers"] = tier_results
+    results["configs"] = config_results
     save_results(results)
     print(f"\n=== Done! Results saved to {RESULTS_FILE} ===")
 

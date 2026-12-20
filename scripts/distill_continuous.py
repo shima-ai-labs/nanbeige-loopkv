@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 4: Resumable Multi-Day Local Distillation Worker (ReLoRA-style merge-per-round).
+"""Resumable Continuous Local Distillation Worker (ReLoRA-style merge-per-round).
 
 Each round builds 200 brand-new, non-overlapping 4096-token sequences (819K fresh tok)
 from:
@@ -10,7 +10,7 @@ from:
   10% FineWeb-Edu sample-10BT (real long docs, pos>=2048=1x)
 
 Caches full-KV teacher top-32 logprobs ONCE per round (~5.5 min, 151.5 MiB),
-trains BOTH `tierC_4KV` (8 GB @ 512K) and `tierC_8KV` (12 GB @ 512K) on the same
+trains BOTH `10G_loopshare_4KV` (8 GB @ 512K) and `10G_loopshare_8KV` (12 GB @ 512K) on the same
 fresh cache (~29 min each), evaluates strictly on held-out coherent 16K Python
 (`transformers/modeling_utils.py`, KL/top-1/PPL), NIAH 8K/16K/32K, Multi-Needle 16K,
 and 3 qualitative prompts (Python, JSON, math thinking), updates the merged BF16
@@ -41,7 +41,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from hybrid_kv import HybridKVConfig, HybridSlidingCache, patch_nanbeige_hybrid_kv
-from distill_stage3 import (
+from distill_chat import (
     _make_long_retrieval_item,
     _render_chat_with_weights,
     apply_trainable_modules,
@@ -51,13 +51,13 @@ from distill_stage3 import (
 )
 from eval_coherent_kl import build_coherent_long_doc
 from eval_final import _digit_prefix_hits, eval_multi_needle_16k, generate_chat
-from profile_stage1 import eval_niah, eval_nll_and_kl
+from profile_kv import eval_niah, eval_nll_and_kl
 
 MODEL_ID = "Nanbeige/Nanbeige4.3-3B"
 RESULTS_DIR = ROOT / "results"
-ROUNDS_DIR = RESULTS_DIR / "stage4_rounds"
+ROUNDS_DIR = RESULTS_DIR / "rounds"
 ROUNDS_DIR.mkdir(parents=True, exist_ok=True)
-TEMP_DIR = RESULTS_DIR / "stage4_tmp"
+TEMP_DIR = RESULTS_DIR / "tmp"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 TOP11_COMB = [1, 2, 6, 8, 9, 10, 11, 15, 30, 38, 39]
@@ -65,8 +65,8 @@ BEST_LOOPSHARE_PAIRS = [
     (24, 2), (26, 4), (27, 5), (28, 6), (29, 7),
     (30, 8), (31, 9), (32, 10), (33, 11), (34, 12), (35, 13),
 ]
-STATE_FILE = RESULTS_DIR / "stage4_state.json"
-PROGRESS_MD = RESULTS_DIR / "STAGE4_PROGRESS.md"
+STATE_FILE = RESULTS_DIR / "state.json"
+PROGRESS_MD = RESULTS_DIR / "PROGRESS.md"
 
 
 def make_kv_config(window_size: int = 2048, sink_tokens: int = 16) -> HybridKVConfig:
@@ -288,7 +288,7 @@ def build_teacher_cache(seqs: torch.Tensor, topk: int = 32, lm_chunk: int = 256)
 # Held-out Evaluation (coherent single-file Python KL + NIAH + MN-16K + quals)
 # ---------------------------------------------------------------------------
 
-def eval_tier(model, tokenizer, kv_cfg: HybridKVConfig, coherent_doc: torch.Tensor, teacher_coh_lp: torch.Tensor, tag: str) -> dict:
+def eval_config(model, tokenizer, kv_cfg: HybridKVConfig, coherent_doc: torch.Tensor, teacher_coh_lp: torch.Tensor, tag: str) -> dict:
     model.eval()
     model.set_hybrid_kv_config(kv_cfg)
     coh = eval_nll_and_kl(model, coherent_doc, teacher_logprobs_cpu=teacher_coh_lp, chunk_size=2048, eval_tail_only=1024, kv_config=kv_cfg)
@@ -358,8 +358,8 @@ def save_ckpt_atomic(model, tokenizer, kv_cfg: HybridKVConfig, ckpt_dir: Path, r
         l.self_attn.forward = pa
 
 
-def train_one_tier(
-    tier_name: str,
+def train_config(
+    config_name: str,
     ckpt_dir: Path,
     train_kv_full: bool,
     lr_peak: float,
@@ -378,7 +378,7 @@ def train_one_tier(
     grad_accum: int = 4,
 ) -> dict:
     t0 = time.perf_counter()
-    print(f"\n--- Round {round_idx} [{tier_name}] lr={lr_peak:.2e}, train_kv_full={train_kv_full} ---")
+    print(f"\n--- Round {round_idx} [{config_name}] lr={lr_peak:.2e}, train_kv_full={train_kv_full} ---")
     cfg = AutoConfig.from_pretrained(ckpt_dir, trust_remote_code=True)
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=True)
     sd = st_load_file(str(ckpt_dir / "model.safetensors"))
@@ -394,7 +394,7 @@ def train_one_tier(
     n_seqs = seqs.shape[0]
     total_steps = max(1, n_seqs // grad_accum)
     warmup = max(3, int(0.08 * total_steps))
-    rng = random.Random(50000 + round_idx * 31 + len(tier_name))
+    rng = random.Random(50000 + round_idx * 31 + len(config_name))
     order = list(range(n_seqs))
     rng.shuffle(order)
 
@@ -437,14 +437,14 @@ def train_one_tier(
                 kl_start = mkl
             kl_end = mkl
             if opt_step % 10 == 0 or opt_step == 1 or opt_step == total_steps:
-                print(f"  [{tier_name}] step {opt_step:2d}/{total_steps} | KL={mkl:.4f} CE={mce:.4f} lr={cur_lr:.2e} ({time.perf_counter()-t0:.0f}s)")
+                print(f"  [{config_name}] step {opt_step:2d}/{total_steps} | KL={mkl:.4f} CE={mce:.4f} lr={cur_lr:.2e} ({time.perf_counter()-t0:.0f}s)")
             accum_kl = accum_ce = accum_cnt = 0.0
 
     del optimizer
     torch.cuda.empty_cache()
     merge_all_lora(model)
 
-    ev = eval_tier(model, tokenizer, kv_cfg, coherent_doc, teacher_coh_lp, f"{tier_name}_r{round_idx:03d}")
+    ev = eval_config(model, tokenizer, kv_cfg, coherent_doc, teacher_coh_lp, f"{config_name}_r{round_idx:03d}")
     # Always save updated live checkpoint atomically
     save_ckpt_atomic(model, tokenizer, kv_cfg, ckpt_dir, ckpt_dir)
 
@@ -452,7 +452,7 @@ def train_one_tier(
     gc.collect()
     torch.cuda.empty_cache()
     return {
-        "tier": tier_name,
+        "config": config_name,
         "lr_peak": lr_peak,
         "train_kl_start": round(kl_start, 4),
         "train_kl_end": round(kl_end, 4),
@@ -465,15 +465,15 @@ def train_one_tier(
 def append_progress_md(round_idx: int, state: dict, r4: Optional[dict], r8: Optional[dict]) -> None:
     if not PROGRESS_MD.exists():
         PROGRESS_MD.write_text(
-            "# Stage 4 Continuous Local Distillation Log\n\n"
-            "| Round | Tier | Total Tokens | Coherent 16K KL | Top-1 | NIAH (8/16/32K) | Pfx-3 | MN-16K | Train KL |\n"
+            "# Continuous Local Distillation Log\n\n"
+            "| Round | Config | Total Tokens | Coherent 16K KL | Top-1 | NIAH (8/16/32K) | Pfx-3 | MN-16K | Train KL |\n"
             "|---:|---|---:|---:|---:|---|---:|---:|---:|\n"
         )
     lines = []
     if r4:
         e = r4["eval"]
         lines.append(
-            f"| {round_idx} | 4KV (2.84 GiB) | {state['tokens_trained_4kv']/1e6:.2f}M | "
+            f"| {round_idx} | 10G_loopshare_4KV (2.84 GiB) | {state['tokens_trained_4kv']/1e6:.2f}M | "
             f"{e['coherent_16k']['kl']:.4f} | {e['coherent_16k']['top1_agree']*100:.1f}% | "
             f"{e['niah_8k']['hits']}/5, {e['niah_16k']['hits']}/5, {e['niah_32k']['hits']}/4 | "
             f"{e['niah_total_pfx3']}/14 | {e['multi_needle_16k']['hits']}/3 | {r4['train_kl_mean_last10']:.3f} |\n"
@@ -481,7 +481,7 @@ def append_progress_md(round_idx: int, state: dict, r4: Optional[dict], r8: Opti
     if r8:
         e = r8["eval"]
         lines.append(
-            f"| {round_idx} | 8KV (5.68 GiB) | {state['tokens_trained_8kv']/1e6:.2f}M | "
+            f"| {round_idx} | 10G_loopshare_8KV (5.68 GiB) | {state['tokens_trained_8kv']/1e6:.2f}M | "
             f"{e['coherent_16k']['kl']:.4f} | {e['coherent_16k']['top1_agree']*100:.1f}% | "
             f"{e['niah_8k']['hits']}/5, {e['niah_16k']['hits']}/5, {e['niah_32k']['hits']}/4 | "
             f"{e['niah_total_pfx3']}/14 | {e['multi_needle_16k']['hits']}/3 | {r8['train_kl_mean_last10']:.3f} |\n"
@@ -522,13 +522,13 @@ def main() -> None:
         gc.collect()
         torch.cuda.empty_cache()
 
-    # Working live checkpoints seeded from Stage 3 v2
-    ckpt_4kv = ROOT / "checkpoints" / "tierC_4KV_live"
-    ckpt_8kv = ROOT / "checkpoints" / "tierC_8KV_live"
+    # Working live checkpoints seeded from warm-start v2 checkpoints
+    ckpt_4kv = ROOT / "checkpoints" / "10G_loopshare_4KV_live"
+    ckpt_8kv = ROOT / "checkpoints" / "10G_loopshare_8KV_live"
     if not (ckpt_4kv / "model.safetensors").exists():
-        shutil.copytree(ROOT / "checkpoints" / "tierC_4KV_v2", ckpt_4kv, dirs_exist_ok=True)
+        shutil.copytree(ROOT / "checkpoints" / "10G_loopshare_4KV_v2", ckpt_4kv, dirs_exist_ok=True)
     if not (ckpt_8kv / "model.safetensors").exists():
-        shutil.copytree(ROOT / "checkpoints" / "tierC_8KV_v2", ckpt_8kv, dirs_exist_ok=True)
+        shutil.copytree(ROOT / "checkpoints" / "10G_loopshare_8KV_v2", ckpt_8kv, dirs_exist_ok=True)
 
     # 1. Stream fresh data & build round teacher cache
     seqs, wts = build_round_chunk(tokenizer, round_idx, args.n_seqs, args.seq_len, 2048, state)
@@ -540,8 +540,8 @@ def main() -> None:
     # 2. Train 4KV (highest leverage: 8 GB laptop @ 512K!)
     if not args.skip_4kv:
         lr_4 = max(3.0e-5, 1.2e-4 * (0.94 ** round_idx))
-        r4_res = train_one_tier(
-            "tierC_4KV", ckpt_4kv, train_kv_full=True, lr_peak=lr_4, ce_weight=0.12, lora_r=32,
+        r4_res = train_config(
+            "10G_loopshare_4KV", ckpt_4kv, train_kv_full=True, lr_peak=lr_4, ce_weight=0.12, lora_r=32,
             seqs=seqs, wts=wts, t_idx=t_idx, t_logp=t_logp, t_rest=t_rest,
             tokenizer=tokenizer, kv_cfg=kv_cfg, coherent_doc=coh_doc, teacher_coh_lp=teacher_coh_lp,
             round_idx=round_idx, grad_accum=args.grad_accum,
@@ -549,13 +549,13 @@ def main() -> None:
         state["tokens_trained_4kv"] += round_toks
         if r4_res["eval"]["coherent_16k"]["kl"] < state["best_kl_4kv"]:
             state["best_kl_4kv"] = round(r4_res["eval"]["coherent_16k"]["kl"], 4)
-            shutil.copytree(ckpt_4kv, ROOT / "checkpoints" / "tierC_4KV_best", dirs_exist_ok=True)
+            shutil.copytree(ckpt_4kv, ROOT / "checkpoints" / "10G_loopshare_4KV_best", dirs_exist_ok=True)
 
     # 3. Train 8KV (12 GB laptop @ 512K!)
     if not args.skip_8kv:
         lr_8 = max(1.5e-5, 5.0e-5 * (0.94 ** round_idx))
-        r8_res = train_one_tier(
-            "tierC_8KV", ckpt_8kv, train_kv_full=False, lr_peak=lr_8, ce_weight=0.10, lora_r=32,
+        r8_res = train_config(
+            "10G_loopshare_8KV", ckpt_8kv, train_kv_full=False, lr_peak=lr_8, ce_weight=0.10, lora_r=32,
             seqs=seqs, wts=wts, t_idx=t_idx, t_logp=t_logp, t_rest=t_rest,
             tokenizer=tokenizer, kv_cfg=kv_cfg, coherent_doc=coh_doc, teacher_coh_lp=teacher_coh_lp,
             round_idx=round_idx, grad_accum=args.grad_accum,
@@ -563,15 +563,15 @@ def main() -> None:
         state["tokens_trained_8kv"] += round_toks
         if r8_res["eval"]["coherent_16k"]["kl"] < state["best_kl_8kv"]:
             state["best_kl_8kv"] = round(r8_res["eval"]["coherent_16k"]["kl"], 4)
-            shutil.copytree(ckpt_8kv, ROOT / "checkpoints" / "tierC_8KV_best", dirs_exist_ok=True)
+            shutil.copytree(ckpt_8kv, ROOT / "checkpoints" / "10G_loopshare_8KV_best", dirs_exist_ok=True)
 
     # 4. Save round report & advance state (teacher tensors dropped from RAM immediately!)
     round_report = {
         "round": round_idx,
         "tokens_this_round": round_toks,
         "offsets_after": dict(state["offsets"]),
-        "tierC_4KV": r4_res,
-        "tierC_8KV": r8_res,
+        "10G_loopshare_4KV": r4_res,
+        "10G_loopshare_8KV": r8_res,
     }
     out_file = ROUNDS_DIR / f"round_{round_idx:03d}.json"
     out_file.write_text(json.dumps(round_report, indent=2))

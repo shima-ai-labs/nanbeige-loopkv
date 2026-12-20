@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from hybrid_kv import HybridKVConfig, patch_nanbeige_hybrid_kv
-from profile_stage1 import eval_nll_and_kl
+from profile_kv import eval_nll_and_kl
 
 MODEL_ID = "Nanbeige/Nanbeige4.3-3B"
 
@@ -47,13 +47,13 @@ def main() -> None:
     ).eval()
     patch_nanbeige_hybrid_kv(teacher, HybridKVConfig.all_global())
     base_res, t_lp = eval_nll_and_kl(teacher, doc_16k, teacher_logprobs_cpu=None, chunk_size=2048, eval_tail_only=1024)
-    print(f"[stock_full_8KV       ] PPL={base_res['ppl']:.3f} NLL={base_res['nll']:.4f} KL=0.0000 top1=100.0%")
+    print(f"[stock                 ] PPL={base_res['ppl']:.3f} NLL={base_res['nll']:.4f} KL=0.0000 top1=100.0%")
     del teacher
     gc.collect()
     torch.cuda.empty_cache()
 
-    out = {"stock_full_8KV": base_res}
-    for name in ("tierC_10G_loopshare_8KV_chat", "tierC_8KV_v2", "tierC_10G_loopshare_4KV_chat", "tierC_4KV_v2"):
+    out = {"stock": base_res}
+    for name in ("10G_loopshare_8KV_best", "10G_loopshare_4KV_best"):
         ckpt = ROOT / "checkpoints" / name
         if not (ckpt / "model.safetensors").exists():
             continue

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Stage 3: Chat-Weighted Self-Distillation for Nanbeige4.3-3B Hybrid Sliding KV + Loop-KV Sharing.
+"""Chat-Weighted Self-Distillation for Nanbeige4.3-3B Hybrid Sliding KV + Loop-KV Sharing.
 
-Fixes both gaps found in Stage 2:
+Fixes both gaps found in the offline run:
 1. Balanced real chat/reasoning/code + varied multi-needle exact-copy retrieval corpus
    (UltraChat 200K + OpenThoughts-114K + OpenCodeReasoning + WikiText + Python + multi-format QA).
 2. Token-level loss weighting (`assistant=4.0x`, `retrieval answer=8.0x`, `pos>=W=1.0x`, `pos<W=0.5x`)
    so chat formatting (`enable_thinking=False` and `True`) and exact multi-digit copying drive
    real gradient signal instead of being drowned out at 0.13%.
-3. Warm-starts directly from exported Stage 2 checkpoints (`--init-checkpoint`) and writes
+3. Warm-starts directly from exported offline checkpoints (`--init-checkpoint`) and writes
    clean merged `model.safetensors` + `config.json` + tokenizer + modeling files.
 """
 
@@ -280,19 +280,19 @@ def _make_long_retrieval_item(
 
 
 # ---------------------------------------------------------------------------
-# Stage 3 Corpus Builder
+# Chat Corpus Builder
 # ---------------------------------------------------------------------------
 
-def build_stage3_corpus(
+def build_chat_corpus(
     tokenizer, n_seqs: int = 200, seq_len: int = 4096, window_size: int = 2048, seed: int = 3030
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    seqs_path = RESULTS_DIR / f"stage3_seqs_n{n_seqs}_L{seq_len}_s{seed}.pt"
-    wts_path = RESULTS_DIR / f"stage3_wts_n{n_seqs}_L{seq_len}_s{seed}.pt"
+    seqs_path = RESULTS_DIR / f"chat_seqs_n{n_seqs}_L{seq_len}_s{seed}.pt"
+    wts_path = RESULTS_DIR / f"chat_wts_n{n_seqs}_L{seq_len}_s{seed}.pt"
     if seqs_path.exists() and wts_path.exists():
         s = torch.load(seqs_path, weights_only=True)
         w = torch.load(wts_path, weights_only=True)
         if tuple(s.shape) == (n_seqs, seq_len) and tuple(w.shape) == (n_seqs, seq_len - 1):
-            print(f"Reusing existing Stage 3 corpus: {seqs_path}")
+            print(f"Reusing existing chat corpus: {seqs_path}")
             return s, w
 
     rng = random.Random(seed)
@@ -301,7 +301,7 @@ def build_stage3_corpus(
     n_ret = int(n_seqs * 0.30)       # 60 varied chat-templated long-range exact-copy retrieval
     n_lm = n_seqs - n_chat - n_reason - n_ret  # 30 WikiText + Python code
 
-    print(f"Building Stage 3 corpus: {n_seqs} x {seq_len} tok "
+    print(f"Building chat corpus: {n_seqs} x {seq_len} tok "
           f"(chat={n_chat}, reason_code={n_reason}, retrieval={n_ret}, prose_code={n_lm})")
 
     items: List[Tuple[List[int], List[float]]] = []
@@ -415,7 +415,7 @@ def build_stage3_corpus(
     wts_t = torch.tensor([it[1] for it in items[:n_seqs]], dtype=torch.float16)
     torch.save(seqs_t, seqs_path)
     torch.save(wts_t, wts_path)
-    print(f"Saved Stage 3 corpus: {seqs_path} ({seqs_t.shape})")
+    print(f"Saved chat corpus: {seqs_path} ({seqs_t.shape})")
     return seqs_t, wts_t
 
 
@@ -640,7 +640,7 @@ def chunked_weighted_kl_ce_backward(
 # ---------------------------------------------------------------------------
 
 def eval_checkpoint_suite(model, tokenizer, kv_cfg: HybridKVConfig, tag: str) -> dict:
-    from profile_stage1 import build_eval_tokens, eval_nll_and_kl, eval_niah
+    from profile_kv import build_eval_tokens, eval_nll_and_kl, eval_niah
     model.eval()
     model.set_hybrid_kv_config(kv_cfg)
     tokens_16k = build_eval_tokens(tokenizer, 16384)
@@ -682,8 +682,8 @@ def main() -> None:
     args = ap.parse_args()
 
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, use_fast=False, trust_remote_code=True)
-    train_seqs, train_wts = build_stage3_corpus(tokenizer, n_seqs=args.n_train_seqs, seq_len=args.seq_len, window_size=args.window_size)
-    tcache_path = RESULTS_DIR / f"stage3_teacher_n{args.n_train_seqs}_L{args.seq_len}_k{args.topk}.pt"
+    train_seqs, train_wts = build_chat_corpus(tokenizer, n_seqs=args.n_train_seqs, seq_len=args.seq_len, window_size=args.window_size)
+    tcache_path = RESULTS_DIR / f"chat_teacher_n{args.n_train_seqs}_L{args.seq_len}_k{args.topk}.pt"
     build_teacher_cache(train_seqs, tcache_path, topk=args.topk)
     if args.cache_only:
         print("Cache-only mode complete.")
@@ -700,7 +700,7 @@ def main() -> None:
     )
 
     stats = kv_cfg.summary_stats(num_kv_heads=args.gqa_kv, head_dim=128)
-    print(f"=== Stage 3 Chat-Weighted Distillation: {args.name} ===")
+    print(f"=== Chat-Weighted Distillation: {args.name} ===")
     print(f"  init={args.init_checkpoint or MODEL_ID} | KV@512K q4_0={stats['q4_0_gib_512k']:.2f} GiB | GQA={args.gqa_kv}")
 
     if args.init_checkpoint:
@@ -787,7 +787,7 @@ def main() -> None:
     merge_all_lora(model)
     after_eval = eval_checkpoint_suite(model, tokenizer, kv_cfg, tag=args.name)
 
-    out_json = RESULTS_DIR / f"stage3_{args.name}.json"
+    out_json = RESULTS_DIR / f"{args.name}.json"
     out_json.write_text(json.dumps({
         "args": vars(args),
         "global_slots": gslots,
@@ -798,7 +798,7 @@ def main() -> None:
         "history": history,
         "elapsed_s": round(time.perf_counter() - t_start, 1),
     }, indent=2))
-    print(f"Saved Stage 3 report: {out_json}")
+    print(f"Saved report: {out_json}")
 
     # Export clean standalone HF checkpoint
     ckpt_dir = ROOT / "checkpoints" / args.name

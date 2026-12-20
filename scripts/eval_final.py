@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Final side-by-side evaluation: Stock vs tierC_8KV_v2 (W=2048/4096) vs tierC_4KV_v2 (W=2048/4096).
+"""Side-by-side evaluation: stock vs 10G_loopshare_8KV (W=2048/4096) vs 10G_loopshare_4KV (W=2048/4096).
 
 Evaluates:
   - 16K PPL & NLL (tail-1K on held-out WikiText test + transformers code)
@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from hybrid_kv import HybridKVConfig, HybridSlidingCache, patch_nanbeige_hybrid_kv
-from profile_stage1 import build_eval_tokens, build_haystack_sentences, eval_niah, eval_nll_and_kl
+from profile_kv import build_eval_tokens, build_haystack_sentences, eval_niah, eval_nll_and_kl
 
 MODEL_ID = "Nanbeige/Nanbeige4.3-3B"
 OUT_JSON = ROOT / "results" / "final_eval.json"
@@ -120,10 +120,10 @@ def load_model_and_cfg(label: str, ckpt_dir: str | None, override_window: int | 
 def main() -> None:
     targets = [
         ("stock_full_8KV", None, None),
-        ("tierC_8KV_v2_W2048", str(ROOT / "checkpoints" / "tierC_8KV_v2"), 2048),
-        ("tierC_8KV_v2_W4096", str(ROOT / "checkpoints" / "tierC_8KV_v2"), 4096),
-        ("tierC_4KV_v2_W2048", str(ROOT / "checkpoints" / "tierC_4KV_v2"), 2048),
-        ("tierC_4KV_v2_W4096", str(ROOT / "checkpoints" / "tierC_4KV_v2"), 4096),
+        ("10G_loopshare_8KV_W2048", str(ROOT / "checkpoints" / "10G_loopshare_8KV_best"), 2048),
+        ("10G_loopshare_8KV_W4096", str(ROOT / "checkpoints" / "10G_loopshare_8KV_best"), 4096),
+        ("10G_loopshare_4KV_W2048", str(ROOT / "checkpoints" / "10G_loopshare_4KV_best"), 2048),
+        ("10G_loopshare_4KV_W4096", str(ROOT / "checkpoints" / "10G_loopshare_4KV_best"), 4096),
     ]
     qual_prompts = [
         ("python_flatten", "Write a Python one-liner to flatten a nested list of lists, and explain it in one sentence.", False, 100),
