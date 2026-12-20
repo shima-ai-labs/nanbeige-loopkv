@@ -1,0 +1,58 @@
+{
+  "round": 5,
+  "tokens_this_round": 819200,
+  "offsets_after": {
+    "ultrachat": 360,
+    "openthoughts": 352,
+    "opencode": 306,
+    "fineweb": 517
+  },
+  "tierC_4KV": null,
+  "tierC_8KV": {
+    "tier": "tierC_8KV",
+    "lr_peak": 3.669520111999999e-05,
+    "train_kl_start": 0.1858,
+    "train_kl_end": 0.1289,
+    "train_kl_mean_last10": 0.1612,
+    "elapsed_s": 2073.1,
+    "eval": {
+      "coherent_16k": {
+        "nll": 2.4885405898094177,
+        "ppl": 12.043686609440877,
+        "kv_mib": 824.0,
+        "prefill_s": 11.859815577000063,
+        "kl": 1.1916236728429794,
+        "top1_agree": 0.701171875
+      },
+      "niah_8k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_16k": {
+        "hits": 5,
+        "total": 5,
+        "pfx3": 5
+      },
+      "niah_32k": {
+        "hits": 4,
+        "total": 4,
+        "pfx3": 4
+      },
+      "niah_total_exact": 14,
+      "niah_total_pfx3": 14,
+      "multi_needle_16k": {
+        "hits": 1,
+        "total": 3,
+        "matched": [
+          "482917"
+        ]
+      },
+      "qualitative": {
+        "python_flatten": "**Python One-liner:**\n```python\nflattened = [item for sublist in nested_list for item in sublist]\n```\n*(Note: Assumes all sublists are non-empty and contain elements; for empty sublists, use `[item for sublist in nested_",
+        "json_schema": "```json\n{\n  \"name\": \"Dr. Maya Lin\",\n  \"age\": 34,\n  \"city\": \"Seattle\"\n}\n```",
+        "math_think": "We need answer simple arithmetic. Need compute 17*24 +13. 17*24=408. +13=421. Final integer. Need perhaps concise. Ensure no extra.\n</think>\n\n421"
+      }
+    }
+  }
+}
