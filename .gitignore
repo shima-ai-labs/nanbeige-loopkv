@@ -1,0 +1,10 @@
+LIUM_PROPOSAL.md
+
+# Weights, caches, and logs
+checkpoints/
+*.safetensors
+*.pt
+*.log
+__pycache__/
+*.pyc
+.cache/

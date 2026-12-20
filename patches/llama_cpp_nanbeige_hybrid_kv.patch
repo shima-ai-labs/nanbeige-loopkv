@@ -1,0 +1,49 @@
+# Reference patch for llama.cpp `src/models/nanbeige.cpp`
+# Enables per-logical-layer hybrid sliding window attention (SWA) across looped
+# Nanbeige4.3-3B models (44 logical layers = 22 physical x 2 loops), matching
+# `muse-glimmer.cpp`'s `load_swa_pattern` + `build_attn_inp_kv_iswa()` pattern.
+#
+# Note: GQA KV-head reduction (`num_key_value_heads=4` or `2`) already works in
+# stock `llama.cpp` without any patch!
+#
+# For `shared_kv_from` (loop-KV sharing across 24:2, 26:4..35:13), `llama_kv_cache`
+# additionally needs layer-alias routing so consumer slot `il` reads from the KV
+# buffer of `shared_kv_from[il]` instead of allocating its own buffer.
+
+--- a/src/models/nanbeige.cpp
++++ b/src/models/nanbeige.cpp
+@@ -18,6 +18,13 @@ void llama_model_nanbeige::load_arch_hparams(llama_model_loader & ml) {
+     // Expand logical layer count before load_tensors() allocates layers / KV.
+     if (n_loops > 1) {
+         for (int j = 1; j < n_loops; ++j) {
+             for (int i = 0; i < n_layer_phys; ++i) {
+                 const int dst = i + j * n_layer_phys;
+                 hparams.n_head_arr[dst]    = hparams.n_head_arr[i];
+                 hparams.n_head_kv_arr[dst] = hparams.n_head_kv_arr[i];
+                 hparams.n_ff_arr[dst]      = hparams.n_ff_arr[i];
+                 hparams.is_swa_impl[dst]   = hparams.is_swa_impl[i];
+                 hparams.is_recr_impl[dst]  = hparams.is_recr_impl[i];
+             }
+         }
+         hparams.n_layer_all = (uint32_t) ((size_t) n_layer_phys * (size_t) n_loops);
+     }
++
++    // Optional hybrid sliding-window attention (per logical slot across all loops).
++    if (ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false) && hparams.n_swa > 0) {
++        hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
++        // Reads `nanbeige.attention.sliding_window_pattern` (bool array of length n_layer_all).
++        load_swa_pattern(ml, 4);
++    }
+ 
+     type = LLM_TYPE_UNKNOWN;
+ }
+@@ -96,7 +103,9 @@ llama_model_nanbeige::graph::graph(const llm_graph_params & params) :
+ 
+     ggml_tensor * inp_pos = build_inp_pos();
+ 
+-    auto * inp_attn = build_attn_inp_kv();
++    // Use hybrid ISWA input builder when sliding window is enabled.
++    auto * inp_attn = hparams.n_swa > 0 ? build_attn_inp_kv_iswa() : build_attn_inp_kv();
+ 
+     const float kq_scale = hparams.f_attention_scale == 0.0f
+         ? 1.0f / sqrtf(float(n_embd_head))
