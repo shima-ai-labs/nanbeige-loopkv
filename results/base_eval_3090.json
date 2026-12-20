@@ -1,0 +1,38 @@
+{
+  "model": "Nanbeige/Nanbeige4.3-3B",
+  "schema_validity": {
+    "json_exact": 50,
+    "json_total": 50,
+    "xml_exact": 50,
+    "xml_total": 50
+  },
+  "ruler": {
+    "32k": {
+      "overall": 0.8333,
+      "by_task": {
+        "multi_needle": 0.8333,
+        "var_tracking": 1.0,
+        "frequent_key": 0.6667
+      },
+      "elapsed_s": 148.1
+    },
+    "64k": {
+      "overall": 0.9444,
+      "by_task": {
+        "multi_needle": 0.8333,
+        "var_tracking": 1.0,
+        "frequent_key": 1.0
+      },
+      "elapsed_s": 405.8
+    },
+    "128k": {
+      "overall": 1.0,
+      "by_task": {
+        "multi_needle": 1.0,
+        "var_tracking": 1.0,
+        "frequent_key": 1.0
+      },
+      "elapsed_s": 1231.6
+    }
+  }
+}
