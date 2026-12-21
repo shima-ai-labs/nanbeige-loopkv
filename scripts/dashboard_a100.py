@@ -431,6 +431,17 @@ HTML = r"""<!doctype html>
       <span id="stateBadge" class="badge b-loading">loading</span>
     </div>
     <div class="controls">
+      <label>Window:
+        <select id="winMode">
+          <option value="all">All steps</option>
+          <option value="last50">Last 50</option>
+          <option value="last100">Last 100</option>
+          <option value="last250">Last 250</option>
+          <option value="last500">Last 500</option>
+          <option value="afterWarmup">Post-warmup</option>
+          <option value="skip20">Skip first 20</option>
+        </select>
+      </label>
       <label>X:
         <select id="xMode">
           <option value="step">Steps</option>
@@ -617,6 +628,16 @@ function render(d) {
 
   const steps = d.steps || [];
   const last = steps[steps.length - 1];
+  const warmup = d.meta?.warmup_steps || 190;
+  const winMode = document.getElementById("winMode").value;
+  let view = steps;
+  if (winMode === "last50") view = steps.slice(-50);
+  else if (winMode === "last100") view = steps.slice(-100);
+  else if (winMode === "last250") view = steps.slice(-250);
+  else if (winMode === "last500") view = steps.slice(-500);
+  else if (winMode === "afterWarmup") view = steps.filter(s => s.step >= warmup);
+  else if (winMode === "skip20") view = steps.filter(s => s.step > 20);
+  if (!view.length && steps.length) view = steps;
   const pct = last ? (100 * last.step / last.total) : 0;
   document.getElementById("progFill").style.width = `${Math.min(100, pct).toFixed(2)}%`;
   if (last) {
@@ -659,15 +680,15 @@ function render(d) {
     ([l,v,s]) => `<div class="kpi"><div class="lbl">${l}</div><div class="val">${v}</div><div class="sub">${s}</div></div>`
   ).join("");
 
-  document.getElementById("klStat").textContent = last ? `min ${fmtNum(Math.min(...steps.map(s=>s.kl)),4)} · last ${fmtNum(last.kl,4)}` : "—";
-  document.getElementById("ceStat").textContent = last ? `min ${fmtNum(Math.min(...steps.map(s=>s.ce)),4)} · last ${fmtNum(last.ce,4)}` : "—";
-  document.getElementById("cosStat").textContent = last ? `min ${fmtNum(Math.min(...steps.map(s=>s.cos)),4)} · last ${fmtNum(last.cos,4)}` : "—";
-  document.getElementById("lrStat").textContent = last ? `LR ${last.lr.toExponential(2)} · avg ${Math.round(d.tps_recent||0)} tok/s` : "—";
+  document.getElementById("klStat").textContent = view.length ? `min ${fmtNum(Math.min(...view.map(s=>s.kl)),4)} · last ${fmtNum(last.kl,4)} (n=${view.length})` : "—";
+  document.getElementById("ceStat").textContent = view.length ? `min ${fmtNum(Math.min(...view.map(s=>s.ce)),4)} · last ${fmtNum(last.ce,4)} (n=${view.length})` : "—";
+  document.getElementById("cosStat").textContent = view.length ? `min ${fmtNum(Math.min(...view.map(s=>s.cos)),4)} · last ${fmtNum(last.cos,4)} (n=${view.length})` : "—";
+  document.getElementById("lrStat").textContent = view.length ? `LR ${last.lr.toExponential(2)} · avg ${Math.round(d.tps_recent||0)} tok/s` : "—";
 
-  drawChart("klChart", steps, "kl", "#58a6ff", {label:"KL", zeroMin:true, allowLog:true});
-  drawChart("ceChart", steps, "ce", "#bc8cff", {label:"CE", zeroMin:true, allowLog:true});
-  drawChart("cosChart", steps, "cos", "#39c5cf", {label:"1−cos", zeroMin:true, allowLog:true});
-  drawChart("lrChart", steps, "lr", "#3fb950", {
+  drawChart("klChart", view, "kl", "#58a6ff", {label:"KL", zeroMin:true, allowLog:true});
+  drawChart("ceChart", view, "ce", "#bc8cff", {label:"CE", zeroMin:true, allowLog:true});
+  drawChart("cosChart", view, "cos", "#39c5cf", {label:"1−cos", zeroMin:true, allowLog:true});
+  drawChart("lrChart", view, "lr", "#3fb950", {
     label:"LR", noEma:true, yFmt:v=>v.toExponential(1),
     secondKey:"tps", secondColor:"#d29922", secondLabel:"tok/s"
   });
@@ -705,6 +726,7 @@ async function poll(force=false) {
   }
 }
 
+document.getElementById("winMode").onchange = () => LAST && render(LAST);
 document.getElementById("xMode").onchange = () => LAST && render(LAST);
 document.getElementById("emaMode").onchange = () => LAST && render(LAST);
 document.getElementById("logScale").onchange = () => LAST && render(LAST);
