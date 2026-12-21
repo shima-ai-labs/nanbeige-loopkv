@@ -27,6 +27,14 @@ import torch
 print("torch", torch.__version__, "cuda", torch.version.cuda, flush=True)
 PY
 
+HF_ARGS=()
+if [ -n "${HF_REPO:-}" ]; then
+  HF_ARGS+=(--hf-repo "$HF_REPO")
+  if [ -n "${HF_PATH_PREFIX:-}" ]; then
+    HF_ARGS+=(--hf-path-prefix "$HF_PATH_PREFIX")
+  fi
+fi
+
 echo "=== [a100] start $(date -u) ==="
 "$PY" -u scripts/distill_a100.py \
   --reference Nanbeige/Nanbeige4.3-3B \
@@ -50,6 +58,7 @@ echo "=== [a100] start $(date -u) ==="
   --chunk-seqs 32 \
   --attn-mode auto \
   --resume \
+  "${HF_ARGS[@]}" \
   --tag a100_8KV_W4096_250M \
   --out-dir "$OUT" 2>&1 | tee "$OUT/train.log"
 

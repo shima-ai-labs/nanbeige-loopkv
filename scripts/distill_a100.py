@@ -420,6 +420,8 @@ def main():
     ap.add_argument("--muon-ns-steps", type=int, default=5)
     ap.add_argument("--skip-eval", action="store_true")
     ap.add_argument("--save-final-optimizer", action="store_true", default=False)
+    ap.add_argument("--hf-repo", default="", help="Optional HF model repo ID to upload final_model + logs to")
+    ap.add_argument("--hf-path-prefix", default="", help="Optional subfolder inside --hf-repo (defaults to --tag)")
     ap.add_argument("--tag", default="a100_8KV_W4096_250M")
     args = ap.parse_args()
 
@@ -746,6 +748,37 @@ def main():
         "final_checkpoint": str(final_step_dir),
     }
     (out_dir / "trainer_state.json").write_text(json.dumps(st_copy, indent=2))
+
+    # Optional Hugging Face upload (for future runs; reads HF_TOKEN env or /root/.hf_token).
+    if args.hf_repo:
+        tok = os.environ.get("HF_TOKEN", "").strip()
+        if not tok and Path("/root/.hf_token").exists():
+            tok = Path("/root/.hf_token").read_text().strip()
+        if not tok:
+            print("  [hf] WARNING: --hf-repo set but no HF_TOKEN or /root/.hf_token found; skipping upload", flush=True)
+        else:
+            from huggingface_hub import HfApi
+            prefix = (args.hf_path_prefix or args.tag).strip("/")
+            api = HfApi(token=tok)
+            t_up = time.perf_counter()
+            print(f"  [hf] uploading final_model -> {args.hf_repo}/{prefix}/final_model ...", flush=True)
+            api.upload_folder(
+                repo_id=args.hf_repo, repo_type="model",
+                folder_path=str(final_model_dir),
+                path_in_repo=f"{prefix}/final_model",
+                commit_message=f"Upload {prefix} final_model",
+            )
+            for fname in ("eval_final.json", "train.log", "trainer_state.json"):
+                fp = out_dir / fname
+                if fp.exists():
+                    api.upload_file(
+                        repo_id=args.hf_repo, repo_type="model",
+                        path_or_fileobj=str(fp),
+                        path_in_repo=f"{prefix}/{fname}",
+                        commit_message=f"Upload {prefix} {fname}",
+                    )
+            print(f"  [hf] upload complete in {time.perf_counter()-t_up:.1f}s", flush=True)
+
     print(f"=== ALL DONE: final model at {final_model_dir} ===", flush=True)
 
 
