@@ -26,13 +26,15 @@ Measured on one RTX 5060 Ti 16 GB (local calibration, distillation, benchmark) a
 | `10G_loopshare_8KV` | 5.68 GiB | 4.4x | 12 GB | 6.23M | 1.19 / 70.1% | 5/5, 5/5, 4/4 | 1/3 | 50/50, 50/50 | 8.3 / 30.6 / 5.6% |
 | `10G_loopshare_4KV` | 2.84 GiB | 8.7x | 8 GB | 7.54M | 2.05 / 53.2% | 5/5, 5/5, 2/4 | 1/3 | 22/50, 0/50 | 27.8 / 36.1 / 25.0% |
 
-Checkable files: `results/base_eval_3090.json` (stock), `results/bench_8KV.json` and `results/bench_4KV.json` (schema + RULER; AIME in progress), `results/rounds/round_*.json`, `results/state.json`, and `results/PROGRESS.md` (per-round table; includes Round 5 4KV metrics whose round JSON write was interrupted).
+Checkable files: `results/base_eval_3090.json` (stock), `results/bench_8KV.json` and `results/bench_4KV.json` (schema + RULER; `bench_8KV.json` also contains partial AIME 2024 progress), `results/rounds/round_*.json`, `results/state.json`, and `results/PROGRESS.md` (per-round table; includes Round 5 4KV metrics whose round JSON write was interrupted).
+
+Model cards: [`model_cards/10G_loopshare_8KV.md`](model_cards/10G_loopshare_8KV.md) and [`model_cards/10G_loopshare_4KV.md`](model_cards/10G_loopshare_4KV.md).
 
 Notes:
 - **RULER length caveat:** the prompt builder targets 4.2 chars/token, but Nanbeige tokenizes these fillers at ~7.2 chars/token, so nominal 32K/64K/128K prompts are ~16K/32K/65K actual tokens. Stock and patched rows use the same prompts.
 - `10G_loopshare_8KV` matches stock on short-context JSON/XML validity and single-needle NIAH across 8K–32K, but degrades on multi-hop/counting RULER tasks and Multi-Needle 16K.
 - `10G_loopshare_4KV` also degrades JSON/XML validity; it is not ready to ship.
-- AIME 2024/2025/2026 are running on the 5060 Ti; results append to `results/bench_8KV.json` and `results/bench_4KV.json`.
+- AIME benchmarking on the 5060 Ti was paused: `results/bench_8KV.json` contains partial AIME 2024 progress (`1/30`, stopped mid-suite); 4KV AIME and AIME 2025/2026 were not run.
 
 ## Method
 
@@ -58,6 +60,7 @@ The BF16 teacher (7.77 GiB) and student (~7.6 GiB) do not both fit in 16 GB VRAM
 - `scripts/bench_base_vllm.py`, `scripts/bench_patched.py`: stock vLLM benchmark and local Transformers benchmark for patched checkpoints.
 - `scripts/eval_coherent_kl.py`, `scripts/eval_final.py`: coherent-16K KL and side-by-side NIAH/multi-needle/qualitative eval.
 - `patches/llama_cpp_nanbeige_hybrid_kv.patch`: reference `llama.cpp` patch to read `sliding_window` and `sliding_window_pattern`.
+- `model_cards/`: model cards for `10G_loopshare_8KV` and `10G_loopshare_4KV` (with Lium credit and current local results; planned 2KV variant noted in `model_cards/README.md`).
 - `results/`: evaluation JSONs, round reports, progress table.
 
 ## License
