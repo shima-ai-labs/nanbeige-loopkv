@@ -59,3 +59,11 @@ The BF16 teacher (7.77 GiB) and student (~7.6 GiB) do not both fit in 16 GB VRAM
 - `scripts/eval_coherent_kl.py`, `scripts/eval_final.py`: coherent-16K KL and side-by-side NIAH/multi-needle/qualitative eval.
 - `patches/llama_cpp_nanbeige_hybrid_kv.patch`: reference `llama.cpp` patch to read `sliding_window` and `sliding_window_pattern`.
 - `results/`: evaluation JSONs, round reports, progress table.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
+
+## Acknowledgments
+
+This project was supported by a research grant from [Lium](https://lium.io). Lium cloud credits are used for B200 compute for the larger-scale distillation and evaluation runs.
