@@ -131,9 +131,34 @@ def _choose_filler_n(tokenizer, make_user_content, answer: str, seq_len: int,
     return lo
 
 
+def _get_filler_slice(filler: List[str], rng: random.Random, start: int, end: int) -> List[str]:
+    while len(filler) < end:
+        filler.append(rng.choice(TOPICS))
+    return filler[start:end]
+
+
+def _scatter_content(intro: str, blocks: List[str], filler: List[str], rng: random.Random,
+                     n: int, positions: List[float], question: str) -> str:
+    """Place `blocks` at sorted fractional depths `positions` inside `n` filler sentences."""
+    cuts = [0] + [max(0, min(n, int(round(n * p)))) for p in positions] + [n]
+    for i in range(1, len(cuts)):
+        if cuts[i] < cuts[i - 1]:
+            cuts[i] = cuts[i - 1]
+    parts = [intro]
+    for i, blk in enumerate(blocks):
+        seg = _get_filler_slice(filler, rng, cuts[i], cuts[i + 1])
+        if seg:
+            parts.append(" ".join(seg))
+        parts.append(blk)
+    tail = _get_filler_slice(filler, rng, cuts[-2], cuts[-1])
+    if tail:
+        parts.append(" ".join(tail))
+    parts.append(question)
+    return "\n\n".join(parts)
+
+
 def make_retrieval_text(tokenizer, seq_len: int, rng: random.Random):
-    topics = TOPICS
-    filler = [rng.choice(topics) for _ in range(1400)]
+    filler = [rng.choice(TOPICS) for _ in range(1600)]
 
     n_needles = rng.choice([1, 1, 2, 3])
     chosen = rng.sample(ENTITIES, n_needles)
@@ -163,75 +188,70 @@ def make_retrieval_text(tokenizer, seq_len: int, rng: random.Random):
         else:
             facts.append(f'Record({ent}): {fld.replace(" ", "_")} = "{val}";')
 
-    fact_block = " ".join(f + " " + rng.choice(topics) for f in facts)
     intro = "Read the following technical log carefully."
     question = f"What is the exact {q_fld} for project {q_ent}? Reply with ONLY the value."
-    depth_frac = rng.uniform(0.04, 0.20)
+    # Scatter needles across the pre-window portion (0.04..0.46) so every needle
+    # is strictly outside W=4096 at seq_len=8192 and longer contexts.
+    if n_needles == 1:
+        positions = [rng.uniform(0.04, 0.44)]
+    else:
+        base_positions = sorted(rng.uniform(0.04, 0.46) for _ in range(n_needles))
+        positions = base_positions
 
     def content(n: int) -> str:
-        n_pre = int(round(n * depth_frac))
-        parts = [intro]
-        if n_pre > 0:
-            parts.append(" ".join(filler[:n_pre]))
-        parts.append(fact_block)
-        if n - n_pre > 0:
-            parts.append(" ".join(filler[n_pre:n]))
-        parts.append(question)
-        return "\n\n".join(parts)
+        return _scatter_content(intro, facts, filler, rng, n, positions, question)
 
     n = _choose_filler_n(tokenizer, content, answer, seq_len)
     return content(n), answer
 
 
 def make_var_tracking_text(tokenizer, seq_len: int, rng: random.Random):
-    filler = [rng.choice(TOPICS) for _ in range(1400)]
+    filler = [rng.choice(TOPICS) for _ in range(1600)]
     val = f"{rng.randint(10000, 99999)}"
-    vnames = [f"var_{k}" for k in range(6)]
-    assignments = [f"{vnames[0]} = {val}"] + [f"{vnames[i]} = {vnames[i - 1]}" for i in range(1, 6)]
+    n_hops = rng.choice([5, 6, 7])
+    prefix = rng.choice(["var_", "v_", "reg_"])
+    vnames = [f"{prefix}{k}" for k in range(n_hops)]
+    assignments = [f"{vnames[0]} = {val}"] + [f"{vnames[i]} = {vnames[i - 1]}" for i in range(1, n_hops)]
     intro = "Process the following log of variable assignments carefully."
     question = f"What is the final numeric value of {vnames[-1]}? Reply with ONLY the digits."
-    depth_frac = rng.uniform(0.04, 0.18)
+    # Spread hops across the whole document (like RULER var_tracking) instead of
+    # clustering them on one line.
+    span_lo = rng.uniform(0.03, 0.08)
+    span_hi = rng.uniform(0.75, 0.92)
+    step = (span_hi - span_lo) / max(1, n_hops - 1)
+    positions = [min(0.95, max(0.02, span_lo + i * step + rng.uniform(-0.25 * step, 0.25 * step))) for i in range(n_hops)]
+    positions.sort()
 
     def content(n: int) -> str:
-        n_pre = int(round(n * depth_frac))
-        parts = [intro]
-        if n_pre > 0:
-            parts.append(" ".join(filler[:n_pre]))
-        parts.append(". ".join(assignments) + ".")
-        if n - n_pre > 0:
-            parts.append(" ".join(filler[n_pre:n]))
-        parts.append(question)
-        return "\n\n".join(parts)
+        return _scatter_content(intro, assignments, filler, rng, n, positions, question)
 
     n = _choose_filler_n(tokenizer, content, val, seq_len)
     return content(n), val
 
 
 def make_frequent_key_text(tokenizer, seq_len: int, rng: random.Random):
-    filler = [rng.choice(TOPICS) for _ in range(1400)]
-    target = f"TAG_{rng.randint(100, 999)}"
+    filler = [rng.choice(TOPICS) for _ in range(1600)]
+    # Same 4-digit width for target and distractors (fixes the 3-vs-4 digit shortcut!).
+    target = f"TAG_{rng.randint(1000, 9999)}"
+    n_distractors = rng.randint(10, 14)
     distractors = set()
-    while len(distractors) < 12:
+    while len(distractors) < n_distractors:
         d = f"TAG_{rng.randint(1000, 9999)}"
         if d != target:
             distractors.add(d)
-    events = [target] * 5 + list(distractors)
+    target_count = rng.choice([4, 5, 6])
+    events = [target] * target_count + list(distractors)
     rng.shuffle(events)
-    event_block = "\n".join(f"ALERT_CODE={e}" for e in events)
+    blocks = [f"ALERT_CODE={e}" for e in events]
     intro = "Read the following alert log carefully."
-    question = "Which ALERT_CODE appears the most times (5 times)? Reply with ONLY the code."
-    depth_frac = rng.uniform(0.04, 0.20)
+    question = "Which ALERT_CODE appears the most times? Reply with ONLY the code."
+    # Scatter events across the entire context (like RULER frequent_key).
+    m = len(blocks)
+    positions = [((i + rng.uniform(0.2, 0.8)) / (m + 0.5)) * 0.94 + 0.03 for i in range(m)]
+    positions.sort()
 
     def content(n: int) -> str:
-        n_pre = int(round(n * depth_frac))
-        parts = [intro]
-        if n_pre > 0:
-            parts.append(" ".join(filler[:n_pre]))
-        parts.append(event_block)
-        if n - n_pre > 0:
-            parts.append(" ".join(filler[n_pre:n]))
-        parts.append(question)
-        return "\n\n".join(parts)
+        return _scatter_content(intro, blocks, filler, rng, n, positions, question)
 
     n = _choose_filler_n(tokenizer, content, target, seq_len)
     return content(n), target
@@ -300,15 +320,15 @@ def _tokenize_doc_spec(tokenizer, msgs, enable_thinking: bool, seq_len: int,
 
 
 def _stream_valid(loader_fn, offset: int, want: int, make_doc):
-    ds = loader_fn()
-    if offset > 0:
-        new_ds = ds.skip(offset)
-        if new_ds is not None:
-            ds = new_ds
     raw = offset
     docs = []
     for attempt in range(3):
         try:
+            ds = loader_fn()
+            if raw > 0:
+                new_ds = ds.skip(raw)
+                if new_ds is not None:
+                    ds = new_ds
             for row in ds:
                 raw += 1
                 d = make_doc(row)
@@ -318,9 +338,9 @@ def _stream_valid(loader_fn, offset: int, want: int, make_doc):
                         return docs, raw
             break
         except Exception as e:
-            print(f"    [stream warn] {e}", flush=True)
-            time.sleep(3)
-            break
+            print(f"    [stream warn] attempt {attempt+1}/3 at offset {raw}: {e}", flush=True)
+            if attempt < 2:
+                time.sleep(3 * (attempt + 1))
     return docs, raw
 
 
@@ -395,7 +415,7 @@ def build_packed_short_docs(tokenizer, n_seqs: int, seq_len: int, window_size: i
     makers = {"ultrachat": uc_doc, "openthoughts": ot_doc, "opencode": oc_doc}
     order = ["ultrachat", "openthoughts", "opencode"]
     idx = 0
-    while len(flat_ids) < target_tokens + seq_len and idx < 1200:
+    while len(flat_ids) < target_tokens and idx < 1200:
         src = order[idx % 3]
         idx += 1
         docs, new_off = _stream_valid(loaders[src], offsets.get(src, 0), 10, makers[src])

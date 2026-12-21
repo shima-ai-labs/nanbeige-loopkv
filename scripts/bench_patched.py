@@ -223,7 +223,14 @@ def _make_ruler_prompt(task: str, ctx_chars_target: int, seed: int) -> Tuple[str
         return "Trace the variable assignments in this log:\n\n" + "".join(parts) + "\n\n" + q, [val]
 
     seg = ctx_chars_target // 16
-    target = f"TAG_{rng.randint(100,999)}"
+    target = f"TAG_{rng.randint(1000, 9999)}"
+    distractors = set()
+    while len(distractors) < 10:
+        d = f"TAG_{rng.randint(1000, 9999)}"
+        if d != target:
+            distractors.add(d)
+    d_list = list(distractors)
+    d_idx = 0
     parts = []
     pos_set = set(rng.sample(range(15), 5))
     for i in range(15):
@@ -231,7 +238,8 @@ def _make_ruler_prompt(task: str, ctx_chars_target: int, seed: int) -> Tuple[str
         if i in pos_set:
             parts.append(f"\nALERT_CODE={target}\n")
         else:
-            parts.append(f"\nALERT_CODE=TAG_{rng.randint(1000,9999)}\n")
+            parts.append(f"\nALERT_CODE={d_list[d_idx]}\n")
+            d_idx += 1
     parts.append(fill(seg))
     q = "Which ALERT_CODE appears the most times (5 times)? Reply with ONLY the code."
     return "Inspect the alert stream:\n\n" + "".join(parts) + "\n\n" + q, [target]
