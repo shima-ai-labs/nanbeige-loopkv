@@ -25,8 +25,8 @@ At 512K context the `q4_0` KV cache is **5.68 GiB** vs **24.75 GiB** for
 stock (4.4× smaller), fitting a 12 GB GPU at 512K context.
 
 **Status:** initial local checkpoint trained for 6.23M tokens on one
-RTX 5060 Ti 16 GB. Final weights, GGUF exports, and larger-scale B200
-evaluations are planned.
+RTX 5060 Ti 16 GB. Final weights, GGUF exports, and larger-scale GPU
+evaluations on Lium cloud compute are planned.
 
 ## KV layout
 
@@ -89,13 +89,13 @@ RULER tasks:
   frequent-key) and Multi-Needle 16K are substantially degraded. Not
   recommended for production long-context agent workloads in this initial
   checkpoint.
-- Larger full-parameter B200 training and evaluation are planned to close
-  the long-context gap.
+- Larger full-parameter GPU training and evaluation on Lium cloud compute
+  are planned to close the long-context gap.
 
 ## Acknowledgments
 
 This work was supported by a research grant from [Lium](https://lium.io).
-Lium cloud credits are used for B200 compute for the larger-scale
+Lium cloud credits are used for GPU compute for the larger-scale
 distillation and evaluation runs.
 
 ## License

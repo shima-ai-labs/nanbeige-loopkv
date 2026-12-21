@@ -26,8 +26,8 @@ checkpoint is highly compressed and degrades short-context schema validity
 and long-context tasks; it is **not ready to ship**.
 
 **Status:** initial local checkpoint trained for 7.54M tokens on one
-RTX 5060 Ti 16 GB. Final weights, GGUF exports, and larger-scale B200
-evaluations are planned.
+RTX 5060 Ti 16 GB. Final weights, GGUF exports, and larger-scale GPU
+evaluations on Lium cloud compute are planned.
 
 ## KV layout
 
@@ -87,13 +87,13 @@ RULER tasks:
 - The initial checkpoint degrades short-context JSON/XML validity (22/50
   JSON, 0/50 XML), drops NIAH at 32K (2/4), and is weak on multi-needle and
   RULER multi-hop/counting tasks. It is not recommended for production use.
-- Larger full-parameter B200 training and evaluation are planned to improve
-  capability retention at 4KV.
+- Larger full-parameter GPU training and evaluation on Lium cloud compute
+  are planned to improve capability retention at 4KV.
 
 ## Acknowledgments
 
 This work was supported by a research grant from [Lium](https://lium.io).
-Lium cloud credits are used for B200 compute for the larger-scale
+Lium cloud credits are used for GPU compute for the larger-scale
 distillation and evaluation runs.
 
 ## License

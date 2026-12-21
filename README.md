@@ -69,4 +69,4 @@ Apache-2.0. See [LICENSE](LICENSE).
 
 ## Acknowledgments
 
-This project was supported by a research grant from [Lium](https://lium.io). Lium cloud credits are used for B200 compute for the larger-scale distillation and evaluation runs.
+This project was supported by a research grant from [Lium](https://lium.io). Lium cloud credits are used for GPU compute for the larger-scale distillation and evaluation runs.
