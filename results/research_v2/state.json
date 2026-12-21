@@ -1,0 +1,12 @@
+{
+  "next_round": 2,
+  "offsets": {
+    "ultrachat": 81,
+    "openthoughts": 70,
+    "opencode": 70,
+    "fineweb": 258
+  },
+  "tokens_trained": 1572864,
+  "best_kl": 1.0717,
+  "best_round": 1
+}

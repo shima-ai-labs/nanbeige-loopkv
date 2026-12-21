@@ -65,10 +65,42 @@
         "ok": true,
         "completion_tokens": 2074,
         "s": 95.7
+      },
+      {
+        "idx": 1,
+        "gold": 113,
+        "pred": 10,
+        "ok": false,
+        "completion_tokens": 24576,
+        "s": 2171.4
+      },
+      {
+        "idx": 2,
+        "gold": 371,
+        "pred": 256,
+        "ok": false,
+        "completion_tokens": 7962,
+        "s": 498.7
+      },
+      {
+        "idx": 3,
+        "gold": 385,
+        "pred": 2,
+        "ok": false,
+        "completion_tokens": 8721,
+        "s": 558.2
+      },
+      {
+        "idx": 4,
+        "gold": 110,
+        "pred": 16,
+        "ok": false,
+        "completion_tokens": 24576,
+        "s": 2166.5
       }
     ],
-    "total_completion_tokens": 2074,
-    "elapsed_s": 95.8,
-    "agg_tok_s": 21.7
+    "total_completion_tokens": 67909,
+    "elapsed_s": 5394.9,
+    "agg_tok_s": 12.6
   }
 }

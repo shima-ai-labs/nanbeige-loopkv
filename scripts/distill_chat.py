@@ -495,8 +495,12 @@ def student_forward_hidden(model: nn.Module, input_ids: torch.Tensor, kv_cfg: Hy
     qp_col = pos.unsqueeze(1)
     kp_row = pos.unsqueeze(0)
     causal = kp_row <= qp_col
+    use_flex = inner._hybrid_kv_state.get("flex_attn") is not None and inner._hybrid_kv_state.get("flex_q_len") == q_len
     for w in set(kv_cfg.window_sizes):
         if w is None or w >= q_len:
+            mask_cache[w] = None
+        elif use_flex:
+            # Compiled block-sparse flex_attention handles the sliding+sink mask.
             mask_cache[w] = None
         else:
             recent_len = w - kv_cfg.sink_tokens
@@ -519,24 +523,32 @@ def student_forward_hidden(model: nn.Module, input_ids: torch.Tensor, kv_cfg: Hy
             is_src = slot in st["sources"]
 
             if is_src:
-                res = x
-                h_norm = decoder_layer.input_layernorm(x)
-                h_attn, _, _ = decoder_layer.self_attn(
-                    hidden_states=h_norm,
-                    attention_mask=mask_cache[w],
-                    position_ids=position_ids,
-                    past_key_value=None,
-                    output_attentions=False,
-                    use_cache=False,
-                    cache_position=pos,
-                    cache_layer_idx=slot,
+                # Checkpoint the whole source layer (attention used to stay
+                # outside checkpointing and retained ~5 GB at 8K). Return only
+                # the small K/V tensors needed by loop-KV readers.
+                def make_src_layer_fn(dl, sl, msk):
+                    def _sfn(h_in):
+                        h_norm = dl.input_layernorm(h_in)
+                        h_attn, _, _ = dl.self_attn(
+                            hidden_states=h_norm,
+                            attention_mask=msk,
+                            position_ids=position_ids,
+                            past_key_value=None,
+                            output_attentions=False,
+                            use_cache=False,
+                            cache_position=pos,
+                            cache_layer_idx=sl,
+                        )
+                        k_s, v_s, p_s = st["_transient_shared"][sl]
+                        h_mid = h_in + h_attn
+                        h_out = h_mid + dl.mlp(dl.post_attention_layernorm(h_mid))
+                        return h_out, k_s, v_s, p_s
+                    return _sfn
+
+                x, k_s, v_s, p_s = ckpt_fn(
+                    make_src_layer_fn(decoder_layer, slot, mask_cache[w]), x, use_reentrant=False
                 )
-                x = res + h_attn
-                def make_mlp_fn(dl):
-                    def _mfn(t):
-                        return t + dl.mlp(dl.post_attention_layernorm(t))
-                    return _mfn
-                x = ckpt_fn(make_mlp_fn(decoder_layer), x, use_reentrant=False)
+                st["_transient_shared"][slot] = (k_s, v_s, p_s)
             elif s_src is not None:
                 k_s, v_s, p_s = st["_transient_shared"][s_src]
                 def make_cons_fn(dl, sl, msk, src_slot):

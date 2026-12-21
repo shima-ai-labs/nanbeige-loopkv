@@ -364,6 +364,9 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
         "kv_acts": {},  # physical_layer -> {"k": list[Tensor], "v": list[Tensor]}
         "window_for_stats": 2048,
         "stats_chunk_queries": 256,
+        "flex_attn": None,
+        "flex_block_mask": None,
+        "flex_q_len": None,
     }
     inner._hybrid_kv_state = state
 
@@ -453,55 +456,85 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
                         if is_source:
                             st["_transient_shared"][slot] = (k_act, v_act, k_pos)
 
-                k_rep = _repeat_kv(k_act, self_attn.num_key_value_groups)
-                v_rep = _repeat_kv(v_act, self_attn.num_key_value_groups)
-
-                # Optionally record long-range attention mass outside `window_for_stats` (one forward pass!)
-                if st["record_attn_stats"] and bsz == 1 and q_len > st["window_for_stats"]:
-                    ws = st["window_for_stats"]
-                    q_tail = st["stats_chunk_queries"]
-                    n_samples = min(q_tail, q_len - ws)
-                    idxs = torch.linspace(ws, q_len - 1, steps=n_samples, device=q_rot.device).long()
-                    q_sub = q_rot[:, :, idxs, :]
-                    qp_sub = q_pos[idxs]
-                    scores = torch.matmul(q_sub.float(), k_rep.float().transpose(-2, -1)) / math.sqrt(self_attn.head_dim)
-                    causal = k_pos.unsqueeze(0) <= qp_sub.unsqueeze(1)
-                    scores = scores.masked_fill(~causal.unsqueeze(0).unsqueeze(0), float("-inf"))
-                    probs = F.softmax(scores, dim=-1)
-                    outside = (k_pos.unsqueeze(0) <= (qp_sub.unsqueeze(1) - ws)).float()
-                    outside_no_sink = ((k_pos.unsqueeze(0) <= (qp_sub.unsqueeze(1) - ws)) & (k_pos.unsqueeze(0) >= 16)).float()
-                    mass_all = (probs * outside.unsqueeze(0).unsqueeze(0)).sum(dim=-1).mean(dim=-1).squeeze(0).cpu()
-                    mass_nosink = (probs * outside_no_sink.unsqueeze(0).unsqueeze(0)).sum(dim=-1).mean(dim=-1).squeeze(0).cpu()
-                    st["attn_stats"][slot] = {
-                        "outside_mass": mass_all,
-                        "outside_no_sink_mass": mass_nosink,
-                    }
-                    del scores, probs, outside, outside_no_sink
-
-                # Compute attention with exact causal + sliding (+ sink) mask
-                kv_len = k_rep.shape[-2]
-                use_is_causal = False
-                attn_mask = None
-                if w is None and past_key_value is None and q_len == kv_len and attention_mask is None:
-                    use_is_causal = True
-                elif w is None and isinstance(past_key_value, HybridSlidingCache) and q_len == kv_len:
-                    use_is_causal = True
-                else:
-                    attn_mask = _build_window_mask(q_pos, k_pos, w, sink)
-
-                if attn_mask is not None and q_rot.device.type == "cuda":
-                    q_rot = q_rot.contiguous()
-                    k_rep = k_rep.contiguous()
-                    v_rep = v_rep.contiguous()
-
-                attn_output = F.scaled_dot_product_attention(
-                    q_rot,
-                    k_rep,
-                    v_rep,
-                    attn_mask=attn_mask,
-                    dropout_p=self_attn.attention_dropout if self_attn.training else 0.0,
-                    is_causal=use_is_causal,
+                # Training fast path: compiled block-sparse flex_attention for
+                # sliding-window+sink layers (low memory at 8K+ sequences).
+                flex_fn = st.get("flex_attn")
+                use_flex = (
+                    flex_fn is not None
+                    and self_attn.training
+                    and w is not None
+                    and past_key_value is None
+                    and q_len == st.get("flex_q_len")
+                    and k_act.shape[-2] == q_len
+                    and q_pos.numel() == q_len
+                    and int(q_pos[0].item()) == 0
                 )
+
+                if use_flex:
+                    k_rep = v_rep = None
+                    attn_output = flex_fn(
+                        q_rot, k_act, v_act,
+                        block_mask=st["flex_block_mask"],
+                        enable_gqa=True,
+                    )
+                else:
+                    k_rep = _repeat_kv(k_act, self_attn.num_key_value_groups)
+                    v_rep = _repeat_kv(v_act, self_attn.num_key_value_groups)
+
+                    # Optionally record long-range attention mass outside `window_for_stats` (one forward pass!)
+                    if st["record_attn_stats"] and bsz == 1 and q_len > st["window_for_stats"]:
+                        ws = st["window_for_stats"]
+                        q_tail = st["stats_chunk_queries"]
+                        n_samples = min(q_tail, q_len - ws)
+                        idxs = torch.linspace(ws, q_len - 1, steps=n_samples, device=q_rot.device).long()
+                        q_sub = q_rot[:, :, idxs, :]
+                        qp_sub = q_pos[idxs]
+                        scores = torch.matmul(q_sub.float(), k_rep.float().transpose(-2, -1)) / math.sqrt(self_attn.head_dim)
+                        causal = k_pos.unsqueeze(0) <= qp_sub.unsqueeze(1)
+                        scores = scores.masked_fill(~causal.unsqueeze(0).unsqueeze(0), float("-inf"))
+                        probs = F.softmax(scores, dim=-1)
+                        outside = (k_pos.unsqueeze(0) <= (qp_sub.unsqueeze(1) - ws)).float()
+                        outside_no_sink = ((k_pos.unsqueeze(0) <= (qp_sub.unsqueeze(1) - ws)) & (k_pos.unsqueeze(0) >= 16)).float()
+                        mass_all = (probs * outside.unsqueeze(0).unsqueeze(0)).sum(dim=-1).mean(dim=-1).squeeze(0).cpu()
+                        mass_nosink = (probs * outside_no_sink.unsqueeze(0).unsqueeze(0)).sum(dim=-1).mean(dim=-1).squeeze(0).cpu()
+                        st["attn_stats"][slot] = {
+                            "outside_mass": mass_all,
+                            "outside_no_sink_mass": mass_nosink,
+                        }
+                        del scores, probs, outside, outside_no_sink
+
+                    # Compute attention with exact causal + sliding (+ sink) mask
+                    kv_len = k_rep.shape[-2]
+                    use_is_causal = False
+                    attn_mask = None
+                    if w is None and past_key_value is None and q_len == kv_len and attention_mask is None:
+                        use_is_causal = True
+                    elif w is None and isinstance(past_key_value, HybridSlidingCache) and q_len == kv_len:
+                        use_is_causal = True
+                    else:
+                        attn_mask = _build_window_mask(q_pos, k_pos, w, sink)
+
+                    if attn_mask is not None and q_rot.device.type == "cuda":
+                        q_rot = q_rot.contiguous()
+                        k_rep = k_rep.contiguous()
+                        v_rep = v_rep.contiguous()
+
+                    if (use_is_causal and attn_mask is None
+                            and self_attn.num_heads != self_attn.num_key_value_heads
+                            and past_key_value is None):
+                        # Native GQA causal SDPA (flash / memory-efficient kernel)
+                        attn_output = F.scaled_dot_product_attention(
+                            q_rot, k_act, v_act, is_causal=True, enable_gqa=True
+                        )
+                    else:
+                        attn_output = F.scaled_dot_product_attention(
+                            q_rot,
+                            k_rep,
+                            v_rep,
+                            attn_mask=attn_mask,
+                            dropout_p=self_attn.attention_dropout if self_attn.training else 0.0,
+                            is_causal=use_is_causal,
+                        )
 
                 attn_output = attn_output.transpose(1, 2).contiguous().view(bsz, q_len, self_attn.num_heads * self_attn.head_dim)
                 attn_output = self_attn.o_proj(attn_output)
@@ -623,6 +656,37 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
         )
 
     inner.forward = types.MethodType(patched_model_forward, inner)
+
+
+def enable_flex_training_attention(model: nn.Module, seq_len: int) -> None:
+    """Enable compiled block-sparse flex_attention for sliding-window training.
+
+    Only active while the model is in train() mode, with a full prefill
+    (past_key_value=None, q_len == flex_q_len, positions 0..seq_len-1).
+    Eval/incremental decoding keeps using the exact dense/cache path.
+    """
+    from torch.nn.attention.flex_attention import flex_attention, create_block_mask
+
+    st = model.model._hybrid_kv_state
+    cfg: HybridKVConfig = st["config"]
+    windows = {int(w) for w in cfg.window_sizes if w is not None}
+    if len(windows) != 1:
+        raise ValueError(f"flex training path expects one sliding window size, got {sorted(windows)}")
+    w = next(iter(windows))
+    s = int(cfg.sink_tokens)
+    recent = w - s
+    if recent <= 0:
+        raise ValueError(f"window {w} must be > sink_tokens {s}")
+
+    def mask_mod(b, h, q_idx, kv_idx):
+        return (kv_idx <= q_idx) & ((kv_idx > (q_idx - recent)) | (kv_idx < s))
+
+    bm = create_block_mask(
+        mask_mod, B=None, H=None, Q_LEN=int(seq_len), KV_LEN=int(seq_len), device="cuda"
+    )
+    st["flex_block_mask"] = bm
+    st["flex_attn"] = torch.compile(flex_attention, fullgraph=True)
+    st["flex_q_len"] = int(seq_len)
 
 
 # ---------------------------------------------------------------------------

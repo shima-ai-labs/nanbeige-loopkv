@@ -1,0 +1,280 @@
+{
+  "round": 0,
+  "tag": "research_8KV_W4096",
+  "seq_len": 6144,
+  "window_size": 4096,
+  "sink_tokens": 16,
+  "n_seqs": 128,
+  "tokens_this_round": 786432,
+  "trainable_params": 535452672,
+  "offsets_after": {
+    "ultrachat": 31,
+    "openthoughts": 30,
+    "opencode": 30,
+    "fineweb": 153
+  },
+  "train": {
+    "lr_base_peak": 6e-05,
+    "lr_lora_peak": 0.00015,
+    "train_kl_start": 4.2932,
+    "train_kl_end": 0.1562,
+    "train_kl_mean": 0.2251,
+    "elapsed_train_s": 1709.8,
+    "losses": [
+      {
+        "step": 1,
+        "kl": 4.2932,
+        "ce": 4.6275
+      },
+      {
+        "step": 2,
+        "kl": 0.5303,
+        "ce": 1.6596
+      },
+      {
+        "step": 3,
+        "kl": 3.8137,
+        "ce": 4.1598
+      },
+      {
+        "step": 4,
+        "kl": 0.724,
+        "ce": 1.7489
+      },
+      {
+        "step": 5,
+        "kl": 0.3975,
+        "ce": 1.5678
+      },
+      {
+        "step": 6,
+        "kl": 0.2977,
+        "ce": 0.8158
+      },
+      {
+        "step": 7,
+        "kl": 0.4354,
+        "ce": 1.4471
+      },
+      {
+        "step": 8,
+        "kl": 0.2119,
+        "ce": 0.4284
+      },
+      {
+        "step": 9,
+        "kl": 0.3791,
+        "ce": 1.3814
+      },
+      {
+        "step": 10,
+        "kl": 0.504,
+        "ce": 0.7898
+      },
+      {
+        "step": 11,
+        "kl": 0.4606,
+        "ce": 2.0183
+      },
+      {
+        "step": 12,
+        "kl": 0.8127,
+        "ce": 1.6627
+      },
+      {
+        "step": 13,
+        "kl": 0.2474,
+        "ce": 0.5373
+      },
+      {
+        "step": 14,
+        "kl": 0.181,
+        "ce": 0.5797
+      },
+      {
+        "step": 15,
+        "kl": 0.5192,
+        "ce": 1.8279
+      },
+      {
+        "step": 16,
+        "kl": 0.5952,
+        "ce": 1.1567
+      },
+      {
+        "step": 17,
+        "kl": 0.2709,
+        "ce": 1.3366
+      },
+      {
+        "step": 18,
+        "kl": 0.2183,
+        "ce": 0.7674
+      },
+      {
+        "step": 19,
+        "kl": 0.2811,
+        "ce": 1.0817
+      },
+      {
+        "step": 20,
+        "kl": 0.1534,
+        "ce": 0.4175
+      },
+      {
+        "step": 21,
+        "kl": 0.3613,
+        "ce": 1.2279
+      },
+      {
+        "step": 22,
+        "kl": 0.1881,
+        "ce": 0.503
+      },
+      {
+        "step": 23,
+        "kl": 0.2634,
+        "ce": 1.0064
+      },
+      {
+        "step": 24,
+        "kl": 0.3477,
+        "ce": 1.1409
+      },
+      {
+        "step": 25,
+        "kl": 0.2875,
+        "ce": 1.2159
+      },
+      {
+        "step": 26,
+        "kl": 0.1518,
+        "ce": 0.754
+      },
+      {
+        "step": 27,
+        "kl": 0.1324,
+        "ce": 0.5517
+      },
+      {
+        "step": 28,
+        "kl": 0.2643,
+        "ce": 1.3908
+      },
+      {
+        "step": 29,
+        "kl": 0.162,
+        "ce": 0.4129
+      },
+      {
+        "step": 30,
+        "kl": 0.3454,
+        "ce": 1.2827
+      },
+      {
+        "step": 31,
+        "kl": 0.1406,
+        "ce": 0.4118
+      },
+      {
+        "step": 32,
+        "kl": 0.1562,
+        "ce": 0.5771
+      }
+    ]
+  },
+  "eval": {
+    "coherent_16k": {
+      "nll": 2.0323410034179688,
+      "ppl": 7.631931840988132,
+      "kv_mib": 1008.0,
+      "prefill_s": 13.006398620000255,
+      "kl": 1.2001245021820068,
+      "top1_agree": 0.708984375
+    },
+    "niah_8k": {
+      "hits": 5,
+      "total": 5,
+      "pfx3": 5
+    },
+    "niah_16k": {
+      "hits": 5,
+      "total": 5,
+      "pfx3": 5
+    },
+    "niah_32k": {
+      "hits": 4,
+      "total": 4,
+      "pfx3": 4
+    },
+    "niah_total_exact": 14,
+    "niah_total_pfx3": 14,
+    "multi_needle_16k": {
+      "hits": 3,
+      "total": 3,
+      "matched": [
+        "482917",
+        "739204",
+        "615832"
+      ]
+    },
+    "var_tracking_16k": {
+      "hits": 4,
+      "total": 4,
+      "details": [
+        {
+          "expected": "51699",
+          "pred": "51699",
+          "ok": true
+        },
+        {
+          "expected": "24491",
+          "pred": "24491",
+          "ok": true
+        },
+        {
+          "expected": "14351",
+          "pred": "14351",
+          "ok": true
+        },
+        {
+          "expected": "10526",
+          "pred": "10526",
+          "ok": true
+        }
+      ]
+    },
+    "frequent_key_16k": {
+      "hits": 0,
+      "total": 4,
+      "details": [
+        {
+          "expected": "TAG_917",
+          "pred": "To determine which `ALERT_CODE` appears the most times (5 times), I need to coun",
+          "ok": false
+        },
+        {
+          "expected": "TAG_303",
+          "pred": "To determine which `ALERT_CODE` appears the most times (5 times), I need to coun",
+          "ok": false
+        },
+        {
+          "expected": "TAG_675",
+          "pred": "To determine which `ALERT_CODE` appears the most times (5 times), I need to coun",
+          "ok": false
+        },
+        {
+          "expected": "TAG_215",
+          "pred": "To determine which `ALERT_CODE` appears the most times (5 times), I need to coun",
+          "ok": false
+        }
+      ]
+    },
+    "qualitative": {
+      "python_flatten": "**Python One-liner:**\n```python\nflattened = [item for sublist in nested_list for item in sublist]\n```\n\n**Explanation (one sentence):**\nIt uses a list comprehension that iterates over each sublist in the nested list and t",
+      "json_schema": "```json\n{\n  \"name\": \"Dr. Maya Lin\",\n  \"age\": 34,\n  \"city\": \"Seattle\"\n}\n```",
+      "math_think": "We need answer simple arithmetic. Need compute 17*24 +13. 17*24=408. +13=421. Final integer. Need maybe concise.\n</think>\n\n421"
+    }
+  },
+  "elapsed_s": 2114.7
+}
