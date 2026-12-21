@@ -40,7 +40,7 @@ ATTN_RE = re.compile(r"attention:\s*([^\n]+)")
 WARMUP_RE = re.compile(r"tokens/step=([0-9,]+)\s*\|\s*warmup=(\d+)")
 
 REMOTE_SCRIPT = r"""
-OUT={out}
+OUT=__OUT__
 echo "@@PROC@@"
 ps -eo pid,etime,cmd | grep -E "run_a100\.sh|distill_a100\.py" | grep -v grep || true
 echo "@@GPU@@"
@@ -259,7 +259,7 @@ class Collector:
         self.thread.start()
 
     def _run_probe(self) -> str:
-        script = REMOTE_SCRIPT.format(out=shlex.quote(self.args.out_dir))
+        script = REMOTE_SCRIPT.replace("__OUT__", shlex.quote(self.args.out_dir))
         if self.args.local:
             return subprocess.check_output(
                 ["bash", "-c", script], timeout=20, text=True, stderr=subprocess.PIPE
