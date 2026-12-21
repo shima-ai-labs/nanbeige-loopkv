@@ -433,18 +433,25 @@ def build_packed_fineweb(tokenizer, n_seqs: int, seq_len: int, window_size: int,
 
     target = n_seqs * seq_len
     flat: List[int] = []
-    skip = int(offsets.get("fineweb", 0))
-    ds = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True)
-    if skip > 0:
-        ds = ds.skip(skip)
-    raw = skip
-    for row in ds:
-        raw += 1
-        txt = row.get("text", "")
-        if len(txt) > 500:
-            flat.extend(tokenizer.encode(txt + "\n\n", add_special_tokens=False))
-        if len(flat) >= target:
+    raw = int(offsets.get("fineweb", 0))
+    for attempt in range(4):
+        try:
+            ds = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True)
+            if raw > 0:
+                ds = ds.skip(raw)
+            for row in ds:
+                raw += 1
+                txt = row.get("text", "")
+                if len(txt) > 500:
+                    flat.extend(tokenizer.encode(txt + "\n\n", add_special_tokens=False))
+                if len(flat) >= target:
+                    break
             break
+        except Exception as e:
+            print(f"    [fineweb warn] attempt {attempt+1}/4 at offset {raw}: {e}", flush=True)
+            if attempt == 3:
+                raise
+            time.sleep(3 * (attempt + 1))
     offsets["fineweb"] = raw
     print(f"    [fineweb] tokens {len(flat)} / {target} (raw_offset={raw})", flush=True)
 
