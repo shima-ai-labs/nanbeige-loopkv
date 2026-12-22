@@ -51,7 +51,11 @@ echo "=== [a100] start $(date -u) ==="
   --warmup-frac 0.05 \
   --ce-weight 0.10 \
   --hidden-cos-weight 0.10 \
-  --lm-chunk 256 \
+  --lm-chunk 1024 \
+  --ckpt-every 2 \
+  --analytic-kl \
+  --compile-mlp-norm \
+  --teacher-micro-batch 4 \
   --save-every-steps 100 \
   --max-to-keep 2 \
   --log-every-steps 1 \
@@ -60,7 +64,7 @@ echo "=== [a100] start $(date -u) ==="
   --resume \
   "${HF_ARGS[@]}" \
   --tag a100_8KV_W4096_250M \
-  --out-dir "$OUT" 2>&1 | tee "$OUT/train.log"
+  --out-dir "$OUT" 2>&1 | tee -a "$OUT/train.log"
 
 if [ -f "$OUT/eval_final.json" ] && [ -d "$OUT/final_model" ]; then
   tar -C "$OUT" -cf /workspace/a100_results.tar final_model eval_final.json train.log trainer_state.json

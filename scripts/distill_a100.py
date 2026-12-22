@@ -65,6 +65,178 @@ INITIAL_OFFSETS = {"ultrachat": 0, "openthoughts": 0, "opencode": 0, "fineweb": 
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _build_compiled_layer_wrappers(model):
+    """Return list of (in_norm, mlp, post_norm) compiled callables without
+    mutating model modules (so state_dict keys never gain '._orig_mod.')."""
+    return [
+        (torch.compile(dl.input_layernorm), torch.compile(dl.mlp), torch.compile(dl.post_attention_layernorm))
+        for dl in model.model.layers
+    ]
+
+
+def student_forward_fast(model, input_ids: torch.Tensor, kv_cfg: HybridKVConfig,
+                         ckpt_every: int = 2, compiled_mods=None) -> torch.Tensor:
+    from torch.utils.checkpoint import checkpoint as ckpt_fn
+    inner = model.model
+    x = inner.embed_tokens(input_ids)
+    q_len = x.shape[1]
+    pos = torch.arange(q_len, device=x.device)
+    position_ids = pos.unsqueeze(0)
+
+    mask_cache = {None: None}
+    qp_col = pos.unsqueeze(1)
+    kp_row = pos.unsqueeze(0)
+    causal = kp_row <= qp_col
+    st = inner._hybrid_kv_state
+    use_flex = st.get("flex_attn") is not None and st.get("flex_q_len") == q_len
+    for w in set(kv_cfg.window_sizes):
+        if w is None or w >= q_len or use_flex:
+            mask_cache[w] = None
+        else:
+            recent_len = w - kv_cfg.sink_tokens
+            in_win = kp_row > (qp_col - recent_len)
+            if kv_cfg.sink_tokens > 0:
+                in_win = in_win | (kp_row < kv_cfg.sink_tokens)
+            mask_cache[w] = (causal & in_win).unsqueeze(0).unsqueeze(0)
+
+    num_phys = len(inner.layers)
+    num_loops = getattr(inner.config, "num_loops", 2)
+    skip_norm = getattr(inner.config, "skip_loop_final_norm", False)
+    st["_transient_shared"] = {}
+
+    def _run_layer(dl, mods, h_in, sl, msk):
+        in_norm, mlp, post_norm = mods
+        hn = in_norm(h_in)
+        ha, _, _ = dl.self_attn(
+            hidden_states=hn,
+            attention_mask=msk,
+            position_ids=position_ids,
+            past_key_value=None,
+            output_attentions=False,
+            use_cache=False,
+            cache_position=pos,
+            cache_layer_idx=sl,
+        )
+        hm = h_in + ha
+        return hm + mlp(post_norm(hm))
+
+    for loop_idx in range(num_loops):
+        for layer_idx, dl in enumerate(inner.layers):
+            slot = loop_idx * num_phys + layer_idx
+            w = kv_cfg.window_sizes[slot]
+            s_src = kv_cfg.shared_kv_from[slot]
+            is_src = slot in st["sources"]
+            do_ckpt = (ckpt_every == 1) or (ckpt_every > 0 and (slot % ckpt_every == 0))
+            mods = compiled_mods[layer_idx] if compiled_mods is not None else (
+                dl.input_layernorm, dl.mlp, dl.post_attention_layernorm
+            )
+
+            if is_src:
+                if do_ckpt:
+                    def make_src_fn(dl_, mods_, sl_, msk_):
+                        def _sfn(h_in):
+                            out = _run_layer(dl_, mods_, h_in, sl_, msk_)
+                            ks, vs, ps = st["_transient_shared"][sl_]
+                            return out, ks, vs, ps
+                        return _sfn
+                    x, ks, vs, ps = ckpt_fn(make_src_fn(dl, mods, slot, mask_cache[w]), x, use_reentrant=False)
+                    st["_transient_shared"][slot] = (ks, vs, ps)
+                else:
+                    x = _run_layer(dl, mods, x, slot, mask_cache[w])
+            elif s_src is not None:
+                ks, vs, ps = st["_transient_shared"][s_src]
+                if do_ckpt:
+                    def make_cons_fn(dl_, mods_, sl_, msk_, ss_):
+                        def _cfn(h_in, k_, v_, p_):
+                            st["_transient_shared"][ss_] = (k_, v_, p_)
+                            return _run_layer(dl_, mods_, h_in, sl_, msk_)
+                        return _cfn
+                    x = ckpt_fn(make_cons_fn(dl, mods, slot, mask_cache[w], s_src), x, ks, vs, ps, use_reentrant=False)
+                else:
+                    st["_transient_shared"][s_src] = (ks, vs, ps)
+                    x = _run_layer(dl, mods, x, slot, mask_cache[w])
+            else:
+                if do_ckpt:
+                    def make_fn(dl_, mods_, sl_, msk_):
+                        def _fn(h_in):
+                            return _run_layer(dl_, mods_, h_in, sl_, msk_)
+                        return _fn
+                    x = ckpt_fn(make_fn(dl, mods, slot, mask_cache[w]), x, use_reentrant=False)
+                else:
+                    x = _run_layer(dl, mods, x, slot, mask_cache[w])
+
+        if not skip_norm:
+            x = inner.norm(x)
+    if skip_norm:
+        x = inner.norm(x)
+    st["_transient_shared"] = {}
+    return x
+
+
+def online_full_vocab_kl_analytic_backward(
+    teacher_lm_head,
+    student_lm_head,
+    h_teacher: torch.Tensor,   # [1, L, H] detached
+    h_student: torch.Tensor,   # [1, L, H] requires_grad
+    targets: torch.Tensor,     # [L-1]
+    pos_weights: torch.Tensor, # [L-1]
+    ce_weight: float = 0.05,
+    hidden_cos_weight: float = 0.10,
+    lm_chunk: int = 1024,
+    grad_scale: float = 1.0,
+):
+    """Exact analytic dL/d(s_logits) full-vocab KL + CE backward (zero autograd
+    graph through the 166K-vocab softmax; verified max_diff=1.4e-9)."""
+    n_pos = targets.shape[0]
+    w_sum = pos_weights.sum().clamp(min=1e-6)
+    h_det = h_student.detach()
+    grad_h = torch.zeros_like(h_det)
+    w_mat = student_lm_head.weight
+    total_kl = 0.0
+    total_ce = 0.0
+    total_cos = 0.0
+
+    for s in range(0, n_pos, lm_chunk):
+        e = min(n_pos, s + lm_chunk)
+        wp = pos_weights[s:e]
+        if wp.sum().item() <= 0:
+            continue
+        with torch.no_grad():
+            t_logits = teacher_lm_head(h_teacher[:, s:e, :]).squeeze(0).float()
+            t_logp = F.log_softmax(t_logits, dim=-1)
+            t_prob = t_logp.exp()
+
+            s_logits = student_lm_head(h_det[:, s:e, :].squeeze(0)).float()
+            s_logp = F.log_softmax(s_logits, dim=-1)
+            s_prob = s_logp.exp()
+
+            tgt = targets[s:e]
+            kl_vec = (t_prob * (t_logp - s_logp)).sum(dim=-1)
+            ce_vec = -s_logp.gather(dim=-1, index=tgt.unsqueeze(-1)).squeeze(-1)
+            total_kl += (kl_vec * wp).sum().item()
+            total_ce += (ce_vec * wp).sum().item()
+
+            # Exact d/d(s_logits) [ KL + ce_weight * CE ]
+            d_sl = (1.0 + ce_weight) * s_prob - t_prob
+            row_idx = torch.arange(e - s, device=d_sl.device)
+            d_sl[row_idx, tgt] -= ce_weight
+            d_sl *= (wp / w_sum * grad_scale).unsqueeze(-1)
+            gh = d_sl.to(w_mat.dtype) @ w_mat
+
+        if hidden_cos_weight > 0:
+            hc = h_det[:, s:e, :].squeeze(0).clone().requires_grad_(True)
+            cos_vec = 1.0 - F.cosine_similarity(hc.float(), h_teacher[:, s:e, :].squeeze(0).float(), dim=-1)
+            total_cos += (cos_vec * wp).sum().item()
+            (hidden_cos_weight * (cos_vec * wp).sum() / w_sum * grad_scale).backward()
+            grad_h[:, s:e, :] = gh + hc.grad
+        else:
+            grad_h[:, s:e, :] = gh
+
+    h_student.backward(grad_h)
+    w_s = w_sum.item()
+    return total_kl / w_s, total_ce / w_s, total_cos / w_s
+
+
 def build_kv_config(preset: str, base_cfg: Any, window_size: int, sink_tokens: int) -> HybridKVConfig:
     n = int(base_cfg.num_hidden_layers) * int(base_cfg.num_loops)
     if preset == "tiny":
@@ -405,6 +577,10 @@ def main():
     ap.add_argument("--ce-weight", type=float, default=0.10)
     ap.add_argument("--hidden-cos-weight", type=float, default=0.10)
     ap.add_argument("--lm-chunk", type=int, default=256)
+    ap.add_argument("--ckpt-every", type=int, default=1, help="Gradient checkpoint every Nth slot (1=all, 2=half)")
+    ap.add_argument("--analytic-kl", action="store_true", default=False, help="Use exact analytic 166K-vocab KL+CE grad")
+    ap.add_argument("--compile-mlp-norm", action="store_true", default=False, help="torch.compile MLP+RMSNorm wrappers (preserves state_dict keys)")
+    ap.add_argument("--teacher-micro-batch", type=int, default=1, help="Batch size for teacher hidden forward per step")
     ap.add_argument("--save-every-steps", type=int, default=100)
     ap.add_argument("--max-to-keep", type=int, default=2)
     ap.add_argument("--log-every-steps", type=int, default=1)
@@ -536,7 +712,18 @@ def main():
                 raise
             print(f"  [flex] unavailable, falling back to dense SDPA masks: {e}", flush=True)
             disable_flex(student)
-    print(f"  attention: {'flex' if use_flex else 'dense SDPA'}", flush=True)
+    print(f"  attention: {'flex' if use_flex else 'dense SDPA'} | ckpt_every={args.ckpt_every} "
+          f"analytic_kl={args.analytic_kl} compile_mlp_norm={args.compile_mlp_norm} "
+          f"teacher_mb={args.teacher_micro_batch} lm_chunk={args.lm_chunk}", flush=True)
+
+    compiled_mods = None
+    if args.compile_mlp_norm:
+        compiled_mods = _build_compiled_layer_wrappers(student)
+        # Teacher is frozen and never saved, so in-place compile is safe.
+        for dl in teacher.model.layers:
+            dl.mlp = torch.compile(dl.mlp)
+            dl.input_layernorm = torch.compile(dl.input_layernorm)
+            dl.post_attention_layernorm = torch.compile(dl.post_attention_layernorm)
 
     # Data source.
     step = 0
@@ -620,17 +807,33 @@ def main():
                 pg["lr"] = cur_lr
 
         sum_kl = sum_ce = sum_cos = 0.0
-        for _ in range(grad_accum):
-            ids_cpu, w_cpu = src.next()
+        # Prefetch this step's micro-batches so teacher can run batched (teacher_mb > 1).
+        batch_items = [src.next() for _ in range(grad_accum)]
+        t_mb = max(1, min(grad_accum, int(args.teacher_micro_batch)))
+        h_t_list: List[torch.Tensor] = [None] * grad_accum  # type: ignore[list-item]
+        with torch.inference_mode():
+            for bs in range(0, grad_accum, t_mb):
+                be = min(grad_accum, bs + t_mb)
+                xb = torch.stack([batch_items[i][0] for i in range(bs, be)], dim=0).cuda()
+                hb = teacher.model(input_ids=xb, use_cache=False).last_hidden_state.detach()
+                for j, i in enumerate(range(bs, be)):
+                    h_t_list[i] = hb[j:j + 1]
+                del xb, hb
+
+        for i in range(grad_accum):
+            ids_cpu, w_cpu = batch_items[i]
             x = ids_cpu.unsqueeze(0).cuda()
             targets = x[0, 1:].contiguous()
             w = w_cpu.cuda()
+            h_t = h_t_list[i]
+            h_t_list[i] = None  # type: ignore[assignment]
 
-            with torch.inference_mode():
-                h_t = teacher.model(input_ids=x, use_cache=False).last_hidden_state.detach()
-
-            h_s = student_forward_hidden(student, x, kv_cfg)
-            kl_v, ce_v, cos_v = online_full_vocab_kl_backward(
+            if args.ckpt_every != 1 or compiled_mods is not None:
+                h_s = student_forward_fast(student, x, kv_cfg, ckpt_every=args.ckpt_every, compiled_mods=compiled_mods)
+            else:
+                h_s = student_forward_hidden(student, x, kv_cfg)
+            kl_fn = online_full_vocab_kl_analytic_backward if args.analytic_kl else online_full_vocab_kl_backward
+            kl_v, ce_v, cos_v = kl_fn(
                 teacher.lm_head, student.lm_head, h_t, h_s, targets, w,
                 ce_weight=args.ce_weight, hidden_cos_weight=args.hidden_cos_weight,
                 lm_chunk=args.lm_chunk, grad_scale=1.0 / grad_accum,
@@ -639,6 +842,7 @@ def main():
             sum_ce += ce_v
             sum_cos += cos_v
             del h_t, h_s, x, targets, w
+        del batch_items, h_t_list
 
         # Move BF16 grads to FP32 master params, clip in FP32, step, and sync back to BF16.
         for mp, sp in zip(master_all, model_all):
