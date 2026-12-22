@@ -32,6 +32,7 @@ import random
 import re
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -888,6 +889,64 @@ def _save_rolling_checkpoint(
     return final_ckpt
 
 
+class _RollingHFUploader:
+    """Non-blocking off-pod HF backup for Stage 2 rolling checkpoints.
+
+    Hardlink-stages each checkpoint (0 extra disk bytes, safe across pruning)
+    and uploads in a single background thread so the GPU loop never stalls.
+    """
+
+    def __init__(self, out_dir: Path, hf_repo: str, hf_path_prefix: str, htok: str):
+        self.out_dir = out_dir
+        self.hf_repo = hf_repo
+        self.prefix = hf_path_prefix.strip("/")
+        self.htok = htok
+        self.enabled = bool(hf_repo and htok)
+        self.status_path = out_dir / "hf_rolling_status.json"
+        self.stage_dir = out_dir / "checkpoints" / ".hf_upload_stage"
+        self._thread: Optional[threading.Thread] = None
+
+    def submit(self, ckpt_dir: Path, step: int) -> bool:
+        if not self.enabled:
+            return False
+        if self._thread is not None and self._thread.is_alive():
+            print(f"  [s2-hf-rolling] previous upload still running; skipping step {step} (local ckpt saved)", flush=True)
+            return False
+        # Instant hardlink snapshot so pruning ckpt_dir cannot break the upload.
+        if self.stage_dir.exists():
+            shutil.rmtree(self.stage_dir, ignore_errors=True)
+        shutil.copytree(ckpt_dir, self.stage_dir, copy_function=os.link)
+        self._thread = threading.Thread(target=self._run, args=(step,), daemon=True)
+        self._thread.start()
+        return True
+
+    def _run(self, step: int) -> None:
+        t0 = time.perf_counter()
+        try:
+            from huggingface_hub import HfApi
+            api = HfApi(token=self.htok)
+            print(f"  [s2-hf-rolling] uploading step {step} -> {self.hf_repo}/{self.prefix}/rolling_ckpt ...", flush=True)
+            api.upload_folder(
+                repo_id=self.hf_repo, repo_type="model",
+                folder_path=str(self.stage_dir),
+                path_in_repo=f"{self.prefix}/rolling_ckpt",
+                commit_message=f"Rolling backup Stage 2 step {step}",
+            )
+            payload = {"ok": True, "step": step, "repo": self.hf_repo, "prefix": self.prefix, "sec": round(time.perf_counter() - t0, 1)}
+            self.status_path.write_text(json.dumps(payload, indent=2))
+            print(f"  [s2-hf-rolling] step {step} backup DONE ({payload['sec']}s)", flush=True)
+        except Exception as e:
+            payload = {"ok": False, "step": step, "repo": self.hf_repo, "prefix": self.prefix, "error": str(e)}
+            self.status_path.write_text(json.dumps(payload, indent=2))
+            print(f"  [s2-hf-rolling] WARNING: step {step} backup failed (training continues): {e}", flush=True)
+        finally:
+            shutil.rmtree(self.stage_dir, ignore_errors=True)
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+
 def _upload_to_hf_loud(
     out_dir: Path,
     final_dir: Path,
@@ -956,6 +1015,7 @@ def main():
     ap.add_argument("--hf-path-prefix", default="10G_loopshare_8KV_250M_stage2")
     ap.add_argument("--hf-token-file", default="/root/.hf_token")
     ap.add_argument("--no-hf-upload", action="store_true", help="Disable HF upload and preflight token check")
+    ap.add_argument("--no-rolling-hf-backup", action="store_true", help="Disable async off-pod HF backup on rolling checkpoints")
     ap.add_argument("--dry-data", action="store_true", help="Only verify data pipeline + assertions (no GPU training)")
     args = ap.parse_args()
 
@@ -1057,6 +1117,12 @@ def main():
     tokens_seen = 0
     step = 0
     last_ckpt: Optional[Path] = None
+    rolling_uploader = _RollingHFUploader(
+        out_dir=out_dir,
+        hf_repo="" if args.no_rolling_hf_backup else effective_hf_repo,
+        hf_path_prefix=args.hf_path_prefix,
+        htok=htok,
+    )
     t_log = time.perf_counter()
 
     def get_lr(st: int) -> float:
@@ -1135,12 +1201,15 @@ def main():
                     args.window_size, args.sink_tokens, step, tokens_seen,
                     cur_lr, (now - t_wall0) / 60.0, history, max_to_keep=args.max_to_keep,
                 )
+                rolling_uploader.submit(last_ckpt, step)
     except BaseException as e:
         print(f"[stage2] INTERRUPTED at step {step}: {e!r}", flush=True)
         if last_ckpt is not None:
             print(f"[stage2] latest recoverable rolling checkpoint: {last_ckpt}", flush=True)
+        rolling_uploader.join(timeout=5.0)
         raise
 
+    rolling_uploader.join()
     # Export clean final_model (no optimizer.pt, exact HF layout with sink_tokens=256!)
     final_dir = out_dir / "final_model"
     write_model_dir(student, tok, kv_cfg, final_dir, ref_modeling_dir, args.window_size, args.sink_tokens)
