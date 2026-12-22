@@ -896,11 +896,13 @@ class _RollingHFUploader:
     and uploads in a single background thread so the GPU loop never stalls.
     """
 
-    def __init__(self, out_dir: Path, hf_repo: str, hf_path_prefix: str, htok: str):
+    def __init__(self, out_dir: Path, hf_repo: str, hf_path_prefix: str, htok: str, squash_every: int = 3):
         self.out_dir = out_dir
         self.hf_repo = hf_repo
         self.prefix = hf_path_prefix.strip("/")
         self.htok = htok
+        self.squash_every = int(squash_every)
+        self.uploads_since_squash = 0
         self.enabled = bool(hf_repo and htok)
         self.status_path = out_dir / "hf_rolling_status.json"
         self.stage_dir = out_dir / "checkpoints" / ".hf_upload_stage"
@@ -932,7 +934,28 @@ class _RollingHFUploader:
                 path_in_repo=f"{self.prefix}/rolling_ckpt",
                 commit_message=f"Rolling backup Stage 2 step {step}",
             )
-            payload = {"ok": True, "step": step, "repo": self.hf_repo, "prefix": self.prefix, "sec": round(time.perf_counter() - t0, 1)}
+            self.uploads_since_squash += 1
+            payload = {
+                "ok": True, "step": step, "repo": self.hf_repo, "prefix": self.prefix,
+                "sec": round(time.perf_counter() - t0, 1),
+                "uploads_since_squash": self.uploads_since_squash,
+            }
+            if self.squash_every > 0 and self.uploads_since_squash >= self.squash_every:
+                try:
+                    t_sq = time.perf_counter()
+                    print(f"  [s2-hf-rolling] squashing HF history for {self.hf_repo} (step {step}) ...", flush=True)
+                    api.super_squash_history(
+                        repo_id=self.hf_repo, repo_type="model",
+                        commit_message=f"Squash Stage 2 rolling backup history (step {step})",
+                    )
+                    self.uploads_since_squash = 0
+                    payload["uploads_since_squash"] = 0
+                    payload["last_squashed_step"] = step
+                    payload["last_squash_sec"] = round(time.perf_counter() - t_sq, 1)
+                    print(f"  [s2-hf-rolling] squash DONE ({payload['last_squash_sec']}s)", flush=True)
+                except Exception as se:
+                    payload["last_squash_error"] = str(se)
+                    print(f"  [s2-hf-rolling] WARNING: squash failed (backup still OK): {se}", flush=True)
             self.status_path.write_text(json.dumps(payload, indent=2))
             print(f"  [s2-hf-rolling] step {step} backup DONE ({payload['sec']}s)", flush=True)
         except Exception as e:
@@ -1016,6 +1039,7 @@ def main():
     ap.add_argument("--hf-token-file", default="/root/.hf_token")
     ap.add_argument("--no-hf-upload", action="store_true", help="Disable HF upload and preflight token check")
     ap.add_argument("--no-rolling-hf-backup", action="store_true", help="Disable async off-pod HF backup on rolling checkpoints")
+    ap.add_argument("--squash-every", type=int, default=3, help="Run HF super_squash_history every N rolling uploads (0 disables)")
     ap.add_argument("--dry-data", action="store_true", help="Only verify data pipeline + assertions (no GPU training)")
     args = ap.parse_args()
 
@@ -1122,6 +1146,7 @@ def main():
         hf_repo="" if args.no_rolling_hf_backup else effective_hf_repo,
         hf_path_prefix=args.hf_path_prefix,
         htok=htok,
+        squash_every=args.squash_every,
     )
     t_log = time.perf_counter()
 
@@ -1233,6 +1258,16 @@ def main():
         sink_tokens=args.sink_tokens,
         seq_len=args.seq_len,
     )
+    if effective_hf_repo and htok and args.squash_every > 0:
+        try:
+            from huggingface_hub import HfApi
+            HfApi(token=htok).super_squash_history(
+                repo_id=effective_hf_repo, repo_type="model",
+                commit_message=f"Final squash after Stage 2 ({args.hf_path_prefix.strip('/')})",
+            )
+            print(f"[s2-hf] final history squash DONE for {effective_hf_repo}", flush=True)
+        except Exception as se:
+            print(f"[s2-hf] WARNING: final history squash failed (upload still OK): {se}", flush=True)
 
 
 if __name__ == "__main__":

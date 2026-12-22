@@ -80,21 +80,46 @@ def resolve_token(token_file: str) -> str:
     return tok
 
 
-def load_last_step(status_path: Path) -> int:
+def load_state(status_path: Path) -> tuple[int, int]:
     if not status_path.exists():
-        return -1
+        return -1, 0
     try:
         d = json.loads(status_path.read_text())
-        if d.get("ok") and isinstance(d.get("step"), int):
-            return int(d["step"])
+        last_step = int(d["step"]) if (d.get("ok") and isinstance(d.get("step"), int)) else -1
+        since_sq = int(d.get("uploads_since_squash", 0)) if isinstance(d.get("uploads_since_squash"), int) else 0
+        return last_step, max(0, since_sq)
     except Exception:
-        pass
-    return -1
+        return -1, 0
+
+
+def maybe_squash(api, repo: str, step: int, status_path: Path, payload: dict) -> int:
+    t0 = time.perf_counter()
+    try:
+        print(f"[rolling-hf] squashing HF history for {repo} (step {step}) ...", flush=True)
+        api.super_squash_history(
+            repo_id=repo,
+            repo_type="model",
+            commit_message=f"Squash rolling backup history (step {step})",
+        )
+        dt = round(time.perf_counter() - t0, 1)
+        payload["last_squashed_step"] = step
+        payload["last_squash_sec"] = dt
+        payload["uploads_since_squash"] = 0
+        status_path.write_text(json.dumps(payload, indent=2))
+        print(f"[rolling-hf] squash DONE in {dt}s", flush=True)
+        return 0
+    except Exception as e:
+        payload["last_squash_error"] = str(e)
+        status_path.write_text(json.dumps(payload, indent=2))
+        print(f"[rolling-hf] WARNING: squash FAILED (backup still OK): {e}", flush=True)
+        return int(payload.get("uploads_since_squash", 0))
 
 
 def upload_once(api, repo: str, prefix: str, step: int, ckpt_dir: Path,
                 stage_dir: Path, status_path: Path, include_optimizer: bool,
-                train_log: Path, tail_lines: int) -> bool:
+                train_log: Path, tail_lines: int,
+                uploads_since_squash: int = 0, squash_every: int = 3,
+                allow_squash: bool = True) -> tuple[bool, int]:
     t0 = time.perf_counter()
     try:
         stage_checkpoint(ckpt_dir, stage_dir, include_optimizer, train_log, tail_lines)
@@ -112,6 +137,7 @@ def upload_once(api, repo: str, prefix: str, step: int, ckpt_dir: Path,
             commit_message=f"Rolling backup step {step}",
         )
         dt = round(time.perf_counter() - t0, 1)
+        uploads_since_squash += 1
         payload = {
             "ok": True,
             "step": step,
@@ -120,11 +146,14 @@ def upload_once(api, repo: str, prefix: str, step: int, ckpt_dir: Path,
             "include_optimizer": include_optimizer,
             "size_gib": round(total_bytes / 2**30, 2),
             "upload_sec": dt,
+            "uploads_since_squash": uploads_since_squash,
             "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         status_path.write_text(json.dumps(payload, indent=2))
         print(f"[rolling-hf] step_{step:07d} backup DONE in {dt}s", flush=True)
-        return True
+        if allow_squash and squash_every > 0 and uploads_since_squash >= squash_every:
+            uploads_since_squash = maybe_squash(api, repo, step, status_path, payload)
+        return True, uploads_since_squash
     except Exception as e:
         payload = {
             "ok": False,
@@ -132,11 +161,12 @@ def upload_once(api, repo: str, prefix: str, step: int, ckpt_dir: Path,
             "repo": repo,
             "path_in_repo": prefix,
             "error": str(e),
+            "uploads_since_squash": uploads_since_squash,
             "updated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         status_path.write_text(json.dumps(payload, indent=2))
         print(f"[rolling-hf] WARNING: step_{step:07d} backup FAILED: {e}", flush=True)
-        return False
+        return False, uploads_since_squash
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -150,6 +180,7 @@ def main() -> None:
     ap.add_argument("--target-pid", type=int, default=0, help="Stop watcher after this PID exits (0 = run forever)")
     ap.add_argument("--poll-seconds", type=int, default=60)
     ap.add_argument("--tail-lines", type=int, default=500)
+    ap.add_argument("--squash-every", type=int, default=3, help="Run super_squash_history every N rolling uploads (0 disables)")
     ap.add_argument("--include-optimizer", action="store_true", help="Also upload optimizer.pt (24G extra)")
     ap.add_argument("--once", action="store_true", help="Upload latest checkpoint once and exit")
     args = ap.parse_args()
@@ -165,11 +196,12 @@ def main() -> None:
     from huggingface_hub import HfApi
     api = HfApi(token=tok)
 
-    last_step = load_last_step(status_path)
+    last_step, uploads_since_squash = load_state(status_path)
     print(
         f"[rolling-hf] watching {ckpt_root} -> {args.hf_repo}/{prefix} "
         f"| target_pid={args.target_pid} poll={args.poll_seconds}s "
-        f"include_opt={args.include_optimizer} last_step={last_step}",
+        f"include_opt={args.include_optimizer} squash_every={args.squash_every} "
+        f"last_step={last_step} since_sq={uploads_since_squash}",
         flush=True,
     )
 
@@ -177,21 +209,29 @@ def main() -> None:
         latest = find_latest_checkpoint(ckpt_root)
         if latest is not None and latest[0] > last_step:
             st, d = latest
-            ok = upload_once(
+            # Never squash if target_pid already exited so we don't race upload_when_done.py.
+            allow_sq = (args.target_pid <= 0) or pid_alive(args.target_pid)
+            ok, uploads_since_squash = upload_once(
                 api, args.hf_repo, prefix, st, d, stage_dir, status_path,
                 args.include_optimizer, train_log, args.tail_lines,
+                uploads_since_squash=uploads_since_squash,
+                squash_every=args.squash_every,
+                allow_squash=allow_sq,
             )
             if ok:
                 last_step = st
         if args.once:
             break
         if args.target_pid > 0 and not pid_alive(args.target_pid):
-            # One last check in case a checkpoint landed right before exit.
+            # One last check in case a checkpoint landed right before exit (no squash to avoid racing upload_when_done.py).
             latest = find_latest_checkpoint(ckpt_root)
             if latest is not None and latest[0] > last_step:
                 upload_once(
                     api, args.hf_repo, prefix, latest[0], latest[1], stage_dir, status_path,
                     args.include_optimizer, train_log, args.tail_lines,
+                    uploads_since_squash=uploads_since_squash,
+                    squash_every=args.squash_every,
+                    allow_squash=False,
                 )
             print(f"[rolling-hf] target PID {args.target_pid} exited; shutting down cleanly.", flush=True)
             break
