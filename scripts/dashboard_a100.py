@@ -34,7 +34,7 @@ STEP_RE = re.compile(
     r"KL=(?P<kl>[0-9.]+)\s+CE=(?P<ce>[0-9.]+)\s+cos=(?P<cos>[0-9.]+)\s+"
     r"lr=(?P<lr>[0-9.eE+-]+)\s+peak=(?P<peak>[0-9.]+)GiB"
 )
-CKPT_RE = re.compile(r"\[ckpt\] saved (\S+) \(([0-9.]+)s\)")
+CKPT_RE = re.compile(r"\[(?:s2-)?ckpt\] saved (?:rolling checkpoint )?(\S+) \(([0-9.]+)s\)")
 META_RE = re.compile(r"trainable=([^|]+)\|\s*opt=([^\n]+)")
 ATTN_RE = re.compile(r"attention:\s*([^\n]+)")
 WARMUP_RE = re.compile(r"tokens/step=([0-9,]+)\s*\|\s*warmup=(\d+)")
@@ -42,7 +42,7 @@ WARMUP_RE = re.compile(r"tokens/step=([0-9,]+)\s*\|\s*warmup=(\d+)")
 REMOTE_SCRIPT = r"""
 OUT=__OUT__
 echo "@@PROC@@"
-ps -eo pid,etime,cmd | grep -E "run_a100\.sh|distill_a100\.py" | grep -v grep || true
+ps -eo pid,etime,cmd | grep -E "run_a100\.sh|distill_a100\.py|stage2_longcot\.py" | grep -v grep || true
 echo "@@GPU@@"
 nvidia-smi --query-gpu=name,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,power.limit,temperature.gpu --format=csv,noheader,nounits 2>/dev/null || true
 echo "@@MEM@@"
@@ -52,11 +52,11 @@ df -BG / | awk 'NR==2{print $2,$3,$4,$5}'
 echo "@@CKPT@@"
 ls -1dt "$OUT"/checkpoints/step_* 2>/dev/null | head -n 10 || true
 echo "@@DONE@@"
-[ -f "$OUT/eval_final.json" ] && echo "EVAL=1" || echo "EVAL=0"
-[ -f /workspace/a100_results.tar ] && ls -lh /workspace/a100_results.tar | awk '{print "TAR="$5}' || echo "TAR=0"
+[ -f "$OUT/eval_final.json" ] || [ -f "$OUT/stage2_state.json" ] && echo "EVAL=1" || echo "EVAL=0"
+[ -f "$OUT/final_model/model.safetensors" ] && ls -lh "$OUT/final_model/model.safetensors" | awk '{print "TAR="$5}' || echo "TAR=0"
 echo "@@METRICS@@"
 if [ -f "$OUT/train.log" ]; then
-  grep -E "trainable=|attention:|tokens/step=|\[ckpt\] saved|step\s+[0-9]+/[0-9]+" "$OUT/train.log" || true
+  grep -E "trainable=|attention:|tokens/step=|\[(?:s2-)?ckpt\] saved|step\s+[0-9]+/[0-9]+" "$OUT/train.log" || true
 fi
 echo "@@TAIL@@"
 if [ -f "$OUT/train.log" ]; then
@@ -82,7 +82,7 @@ def parse_snapshot(raw: str) -> Dict[str, Any]:
             sections[cur].append(line)
 
     procs = [l.strip() for l in sections.get("PROC", []) if l.strip()]
-    running = any("distill_a100.py" in p for p in procs)
+    running = any(("distill_a100.py" in p or "stage2_longcot.py" in p) for p in procs)
 
     gpu: Dict[str, Any] = {}
     gpu_lines = [l.strip() for l in sections.get("GPU", []) if l.strip()]
@@ -705,7 +705,7 @@ function render(d) {
     const ev = d.eval.eval || d.eval;
     evalBox.innerHTML = `<b>eval_final.json</b>: KL=${fmtNum(ev.coherent_16k?.kl,4)}, top1=${ev.coherent_16k?.top1_agree!=null?(ev.coherent_16k.top1_agree*100).toFixed(1)+"%":"—"}, NIAH=${ev.niah_total_exact??"—"}/14, var=${ev.var_tracking_16k?.hits??"—"}/${ev.var_tracking_16k?.total??"—"}, freq=${ev.frequent_key_16k?.hits??"—"}/${ev.frequent_key_16k?.total??"—"}`;
   } else {
-    evalBox.textContent = "Final eval runs automatically after step 3815.";
+    evalBox.textContent = "Final export runs automatically after step " + (latest ? latest.total : "?") + ".";
   }
 
   const lb = document.getElementById("logBox");

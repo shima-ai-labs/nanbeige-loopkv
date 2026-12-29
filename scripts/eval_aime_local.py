@@ -43,6 +43,14 @@ def _apply_rotary_pos_emb(q, k, cos, sin):
     return (q * cos) + (rotate_half(q) * sin), (k * cos) + (rotate_half(k) * sin)
 
 
+def _apply_rotary_q(q, cos, sin):
+    x1 = q[..., : q.shape[-1] // 2]
+    x2 = q[..., q.shape[-1] // 2 :]
+    cos = cos.unsqueeze(1)
+    sin = sin.unsqueeze(1)
+    return (q * cos) + (torch.cat((-x2, x1), dim=-1) * sin)
+
+
 def _extract_boxed_int(text: str) -> Optional[int]:
     if "</think>" in text:
         text = text.split("</think>")[-1]
@@ -110,10 +118,10 @@ class SingleAllocGraphEngine:
             if self.shared[s] is not None:
                 continue
             cap = self.slide_cap if self.is_slide[s] else self.max_global_cap
-            self.k_buf[s] = torch.empty(
+            self.k_buf[s] = torch.zeros(
                 (self.B_alloc, self.Hkv, cap, self.D), dtype=self.dtype, device=device
             )
-            self.v_buf[s] = torch.empty(
+            self.v_buf[s] = torch.zeros(
                 (self.B_alloc, self.Hkv, cap, self.D), dtype=self.dtype, device=device
             )
 
@@ -259,7 +267,7 @@ class SingleAllocGraphEngine:
                 cos, sin = sa.rotary_emb(q, pos_t)
                 src = self.shared[slot]
                 if src is not None:
-                    q_rot = _apply_rotary_pos_emb(q, q, cos, sin)[0]
+                    q_rot = _apply_rotary_q(q, cos, sin)
                     ka, va = shared_kv[src]
                 else:
                     k = sa.k_proj(norm_h).view(B, 1, self.Hkv, self.D).transpose(1, 2)
@@ -347,9 +355,20 @@ class SingleAllocGraphEngine:
         return self._static_logits
 
 
-def sample_batch(logits_bv: torch.Tensor, temperature: float, top_p: float) -> torch.Tensor:
+def sample_batch(logits_bv: torch.Tensor, temperature: float, top_p: float, top_k: int = 0) -> torch.Tensor:
     if temperature <= 0.0:
         return logits_bv.argmax(dim=-1)
+    if top_k and 0 < int(top_k) < logits_bv.shape[-1]:
+        k = int(top_k)
+        vals, idxs = torch.topk(logits_bv, k, dim=-1, sorted=True)
+        lg = vals.float() / temperature
+        probs = torch.softmax(lg, dim=-1)
+        if top_p < 1.0:
+            cum = torch.cumsum(probs, dim=-1)
+            probs = probs.masked_fill((cum - probs) > top_p, 0.0)
+            probs = probs / probs.sum(dim=-1, keepdim=True)
+        chosen = torch.multinomial(probs, 1)
+        return idxs.gather(-1, chosen).squeeze(-1)
     lg = logits_bv.float() / temperature
     probs_bv = torch.softmax(lg, dim=-1)
     sp, si = torch.sort(probs_bv, descending=True, dim=-1)
@@ -371,6 +390,7 @@ def main():
     ap.add_argument("--glob-bucket-step", type=int, default=4096)
     ap.add_argument("--temperature", type=float, default=0.6)
     ap.add_argument("--top-p", type=float, default=0.95)
+    ap.add_argument("--top-k", type=int, default=0)
     ap.add_argument("--seed", type=int, default=202601)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=2048)
@@ -466,6 +486,7 @@ def main():
             "batch_size": args.batch_size,
             "temperature": args.temperature,
             "top_p": args.top_p,
+            "top_k": args.top_k,
             "seed": args.seed,
             "gpu": torch.cuda.get_device_name(0),
             "done": len(details),
@@ -513,7 +534,7 @@ def main():
             next_pos = torch.tensor(lens, dtype=torch.long, device="cuda").unsqueeze(1)
 
             for step in range(args.max_tokens):
-                nxt = sample_batch(logits, args.temperature, args.top_p)
+                nxt = sample_batch(logits, args.temperature, args.top_p, args.top_k)
                 nxt_cpu = nxt.tolist()
                 all_done = True
                 for b in range(B):

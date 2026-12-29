@@ -1,10 +1,24 @@
+# Private notes, drafts, papers, and session logs
 LIUM_PROPOSAL.md
+paper/
+session-*.md
+memory.md
+release_v1_thread.md
+HANDOFF_*.md
+stage3fail.md
+TRAINING_CHECKLIST.md
 
-# Weights, caches, and logs
+# Weights, releases, datasets, caches, results, and logs
 checkpoints/
+releases/
+data/
+results/
 *.safetensors
 *.pt
+*.bin
+*.gguf
 *.log
+*.pid
 __pycache__/
 *.pyc
 .cache/

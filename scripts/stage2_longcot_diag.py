@@ -394,6 +394,7 @@ def main():
     ap.add_argument("--gpqa-max-tokens", type=int, default=16384)
     ap.add_argument("--ruler-lens", default="32768,65536,131072")
     ap.add_argument("--ruler-trials", type=int, default=2)
+    ap.add_argument("--override-sink", type=int, default=-1)
     ap.add_argument("--skip-gpqa", action="store_true")
     args = ap.parse_args()
 
@@ -402,6 +403,8 @@ def main():
 
     m_dir = Path(args.model_dir)
     cfg = AutoConfig.from_pretrained(m_dir, trust_remote_code=True)
+    if args.override_sink >= 0:
+        cfg.sliding_window_sink_tokens = int(args.override_sink)
     tok = AutoTokenizer.from_pretrained(m_dir, use_fast=False, trust_remote_code=True)
     model = AutoModelForCausalLM.from_config(cfg, trust_remote_code=True)
     model.load_state_dict(st_load_file(str(m_dir / "model.safetensors")), strict=True)
@@ -439,7 +442,7 @@ def main():
             tok_lens = []
             for t in range(args.ruler_trials):
                 prompt, ans, got_tok = _make_exact_ruler_prompt(tok, task, target, seed=1000 * target + 31 * t + len(task))
-                pred, prompt_tok = _generate_chunked(model, tok, kv_cfg, prompt, max_new=256, chunk_size=1024)
+                pred, prompt_tok = _generate_chunked(model, tok, kv_cfg, prompt, max_new=256, chunk_size=256)
                 ok = ans in pred
                 hits += int(ok)
                 tok_lens.append(prompt_tok)

@@ -59,6 +59,13 @@ The BF16 teacher (7.77 GiB) and student (~7.6 GiB) do not both fit in 16 GB VRAM
 - `scripts/run_offline_chat.sh`, `scripts/run_chat_distill.sh`, `scripts/run_continuous_loop.sh`: launchers.
 - `scripts/bench_base_vllm.py`, `scripts/bench_patched.py`: stock vLLM benchmark and local Transformers benchmark for patched checkpoints.
 - `scripts/eval_coherent_kl.py`, `scripts/eval_final.py`: coherent-16K KL and side-by-side NIAH/multi-needle/qualitative eval.
+- `src/kl.py`: exact analytic full-vocab forward-KL and reverse-KL backward helpers (Stage 3 on-policy distillation).
+- `src/reward.py`: Stage 3B verifiable reward (sympy math, MC letters, format, length shaping).
+- `scripts/stage3_data.py`: Stage 3 prompt/replay/MMLU data builders with bounded stream scans and synthetic backfill.
+- `scripts/stage3_opd.py`: Stage 3A on-policy distillation trainer (reverse KL on student rollouts + replay forward KL).
+- `scripts/stage3_grpo.py`: Stage 3B gated LoRA-GRPO trainer (clipped surrogate + KL-to-reference).
+- `scripts/run_stage3.sh`: Stage 3 entrypoint (local pilot gate or full gated A100 pipeline).
+- `tests/test_kl.py`, `tests/test_reward.py`, `tests/test_grpo.py`: Stage 3 unit tests for analytic gradients and verifiable rewards.
 - `patches/llama_cpp_nanbeige_hybrid_kv.patch`: reference `llama.cpp` patch to read `sliding_window` and `sliding_window_pattern`.
 - `model_cards/`: model cards for `10G_loopshare_8KV` and `10G_loopshare_4KV` (with Lium credit and current local results; planned 2KV variant noted in `model_cards/README.md`).
 - `results/`: evaluation JSONs, round reports, progress table.

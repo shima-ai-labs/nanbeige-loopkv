@@ -478,11 +478,10 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
                         enable_gqa=True,
                     )
                 else:
-                    k_rep = _repeat_kv(k_act, self_attn.num_key_value_groups)
-                    v_rep = _repeat_kv(v_act, self_attn.num_key_value_groups)
-
                     # Optionally record long-range attention mass outside `window_for_stats` (one forward pass!)
                     if st["record_attn_stats"] and bsz == 1 and q_len > st["window_for_stats"]:
+                        k_rep = _repeat_kv(k_act, self_attn.num_key_value_groups)
+                        v_rep = _repeat_kv(v_act, self_attn.num_key_value_groups)
                         ws = st["window_for_stats"]
                         q_tail = st["stats_chunk_queries"]
                         n_samples = min(q_tail, q_len - ws)
@@ -501,10 +500,10 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
                             "outside_mass": mass_all,
                             "outside_no_sink_mass": mass_nosink,
                         }
-                        del scores, probs, outside, outside_no_sink
+                        del scores, probs, outside, outside_no_sink, k_rep, v_rep
 
                     # Compute attention with exact causal + sliding (+ sink) mask
-                    kv_len = k_rep.shape[-2]
+                    kv_len = k_act.shape[-2]
                     use_is_causal = False
                     attn_mask = None
                     if w is None and past_key_value is None and q_len == kv_len and attention_mask is None:
@@ -516,25 +515,19 @@ def patch_nanbeige_hybrid_kv(model: nn.Module, kv_config: Optional[HybridKVConfi
 
                     if attn_mask is not None and q_rot.device.type == "cuda":
                         q_rot = q_rot.contiguous()
-                        k_rep = k_rep.contiguous()
-                        v_rep = v_rep.contiguous()
+                        k_act = k_act.contiguous()
+                        v_act = v_act.contiguous()
 
-                    if (use_is_causal and attn_mask is None
-                            and self_attn.num_heads != self_attn.num_key_value_heads
-                            and past_key_value is None):
-                        # Native GQA causal SDPA (flash / memory-efficient kernel)
-                        attn_output = F.scaled_dot_product_attention(
-                            q_rot, k_act, v_act, is_causal=True, enable_gqa=True
-                        )
-                    else:
-                        attn_output = F.scaled_dot_product_attention(
-                            q_rot,
-                            k_rep,
-                            v_rep,
-                            attn_mask=attn_mask,
-                            dropout_p=self_attn.attention_dropout if self_attn.training else 0.0,
-                            is_causal=use_is_causal,
-                        )
+                    use_gqa = self_attn.num_heads != self_attn.num_key_value_heads
+                    attn_output = F.scaled_dot_product_attention(
+                        q_rot,
+                        k_act,
+                        v_act,
+                        attn_mask=attn_mask,
+                        dropout_p=self_attn.attention_dropout if self_attn.training else 0.0,
+                        is_causal=use_is_causal,
+                        enable_gqa=use_gqa,
+                    )
 
                 attn_output = attn_output.transpose(1, 2).contiguous().view(bsz, q_len, self_attn.num_heads * self_attn.head_dim)
                 attn_output = self_attn.o_proj(attn_output)
