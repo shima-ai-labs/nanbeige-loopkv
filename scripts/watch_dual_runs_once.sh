@@ -90,9 +90,9 @@ elif [ -z "$POD_LINE" ]; then
 elif ! printf '%s\n' "$POD_LINE" | grep -q 'RUNNING'; then
   CLOUD_STATE="NOT_RUNNING"
 else
-  CLOUD_OUT="$(lium exec zesty-hawk-fd 'bash -lc "if pgrep -f \"[p]ython3.*(stage3_opd|stage3_grpo|train_agentic_lora)\" >/dev/null; then echo PROC_ALIVE; else echo PROC_DEAD; fi; tail -n 5 /root/v11_post_opd.log 2>/dev/null | grep -E \"STEP|step|s3b|DONE\" | tail -n 1 || true"' 2>&1)"
+  CLOUD_OUT="$(lium exec zesty-hawk-fd 'bash -lc "if ps -eo args= | grep -E \"^python3.*(stage3_opd|stage3_grpo|train_agentic_lora|eval_full_card)\" >/dev/null; then echo PROC_ALIVE; else echo PROC_DEAD; fi; grep -E \"\[s3b\] step|\[sft\] step|\[s3\] step|STEP |DONE\" /root/v11_post_opd.log 2>/dev/null | tail -n 1 || true"' 2>&1)"
   CLOUD_RC=$?
-  CLOUD_LAST="$(printf '%s\n' "$CLOUD_OUT" | grep -E 'STEP|step|s3b|DONE' | tail -n 1 || true)"
+  CLOUD_LAST="$(printf '%s\n' "$CLOUD_OUT" | grep -E '\[s3b\] step|\[sft\] step|\[s3\] step|STEP |DONE' | tail -n 1 || true)"
   if [ "$CLOUD_RC" -ne 0 ]; then
     CLOUD_STATE="SSH_ERROR"
   elif printf '%s\n' "$CLOUD_OUT" | grep -q 'PROC_ALIVE'; then
@@ -126,7 +126,7 @@ fi
 if [ "$CLOUD_STATE" = "PREEMPTED_OR_MISSING" ] || [ "$CLOUD_STATE" = "NOT_RUNNING" ] || [ "$CLOUD_STATE" = "DEAD" ]; then
   if [ "$NOTIFIED_CLOUD" -eq 0 ]; then
     if [ "$CLOUD_STATE" = "DEAD" ]; then
-      ALERT_MSGS+=("Cloud stage3_opd.py on zesty-hawk-fd finished/exited at $TS. Balance: \$${BAL_RAW:-?}. Last: $CLOUD_LAST")
+      ALERT_MSGS+=("Cloud v1.1 pipeline on zesty-hawk-fd finished/exited at $TS. Balance: \$${BAL_RAW:-?}. Last: $CLOUD_LAST")
     else
       ALERT_MSGS+=("ALERT: Cloud pod zesty-hawk-fd is no longer RUNNING in lium ps at $TS ($CLOUD_STATE; possible preemption/finish). Balance: \$${BAL_RAW:-?}.")
     fi
