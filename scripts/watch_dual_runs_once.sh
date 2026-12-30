@@ -90,7 +90,7 @@ elif [ -z "$POD_LINE" ]; then
 elif ! printf '%s\n' "$POD_LINE" | grep -q 'RUNNING'; then
   CLOUD_STATE="NOT_RUNNING"
 else
-  CLOUD_OUT="$(lium exec zesty-hawk-fd 'bash -lc "if pgrep -af stage3_opd >/dev/null; then echo PROC_ALIVE; else echo PROC_DEAD; fi; grep -E \"\[s3\] step\" /root/opd_v11/train.log | tail -n 1"' 2>&1)"
+  CLOUD_OUT="$(lium exec zesty-hawk-fd 'bash -lc "if pgrep -f \"[p]ython3.*(stage3_opd|stage3_grpo|train_agentic_lora)\" >/dev/null; then echo PROC_ALIVE; else echo PROC_DEAD; fi; grep -E \"\[s3\] step|\[s3b\]|\[agentic\]\" /root/opd_v11/train.log 2>/dev/null | tail -n 1"' 2>&1)"
   CLOUD_RC=$?
   CLOUD_LAST="$(printf '%s\n' "$CLOUD_OUT" | grep -E '\[s3\] step' | tail -n 1 || true)"
   if [ "$CLOUD_RC" -ne 0 ]; then
